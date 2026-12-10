@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SOPHIA // Super 8 Talker</title>
 <link rel="icon" href="./icon.png">
-<script src="./ort/ort.all.min.js"></script>
+<script src="./ort/ort.wasm.min.js"></script>
 <style>
 :root{
   color-scheme:dark;
@@ -970,25 +970,15 @@ fetch("./avatar.mp4")
       });
     });
 
-    // 2. Load SophiaTinyNet ONNX (WebGPU with automatic WASM fallback) + face boxes
+    // 2. Load SophiaTinyNet ONNX + face boxes
     const lipReady = (async () => {
       const [onnxBuf, boxes] = await Promise.all([
         fetch("./sophia_tiny.onnx").then((r) => r.arrayBuffer()),
         fetch("./sophia_boxes.json").then((r) => r.json()),
       ]);
       boxData = boxes;
-      let lipEp = "WASM";
-      if (typeof navigator !== "undefined" && navigator.gpu) {
-        try {
-          lipSess = await ort.InferenceSession.create(onnxBuf, { executionProviders: ["webgpu"] });
-          lipEp = "WebGPU";
-        } catch {
-          lipSess = await ort.InferenceSession.create(onnxBuf, { executionProviders: ["wasm"] });
-        }
-      } else {
-        lipSess = await ort.InferenceSession.create(onnxBuf, { executionProviders: ["wasm"] });
-      }
-      lipChip.textContent = `Lip ONNX: ${Math.round(onnxBuf.byteLength / 1024)} KB (${lipEp})`;
+      lipSess = await ort.InferenceSession.create(onnxBuf, { executionProviders: ["wasm"] });
+      lipChip.textContent = `Lip ONNX: ${Math.round(onnxBuf.byteLength / 1024)} KB`;
       lipChip.classList.add("ok");
     })();
 

@@ -17,7 +17,7 @@ A talking-head chat app styled like a Super 8 projector. The language model, spe
 | --- | --- |
 | Chat | Supra 2.5 65M (Q4_K_M) on a custom WebAssembly runtime |
 | Voice | Pocket TTS ONNX on ONNX Runtime Web |
-| Lip sync | SophiaTinyNet ONNX on ONNX Runtime Web (WebGPU, with WebAssembly fallback) |
+| Lip sync | SophiaTinyNet ONNX on ONNX Runtime Web |
 
 The first load downloads about 90 MB or more, so give it a moment.
 
