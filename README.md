@@ -6,7 +6,7 @@ A talking-head chat app styled like a Super 8 projector. The language model, spe
 
 ## Features
 
-- **Chat:** talk to Sophia. She remembers the last two exchanges.
+- **Chat:** talk to Sophia. Each message is answered on its own, with no memory of earlier ones.
 - **Speak:** type lines and she says them word for word.
 - Lip-synced video with Super 8 film effects and audio.
 - Fullscreen mode and a mobile layout.
@@ -15,11 +15,11 @@ A talking-head chat app styled like a Super 8 projector. The language model, spe
 
 | Job | Model / runtime |
 | --- | --- |
-| Chat | SmolLM2-135M-Instruct (Q4_K_M GGUF) on wllama |
+| Chat | Supra 2.5 65M (Q4_K_M) on a custom WebAssembly runtime |
 | Voice | Pocket TTS ONNX on ONNX Runtime Web |
-| Lip sync | SophiaTinyNet ONNX on ONNX Runtime Web |
+| Lip sync | SophiaTinyNet ONNX on ONNX Runtime Web (WebGPU, with WebAssembly fallback) |
 
-The first load downloads well over 100 MB, so give it a moment. Some browsers may also fetch a fallback wllama build from jsDelivr.
+The first load downloads about 90 MB or more, so give it a moment.
 
 ## Run locally
 
@@ -32,11 +32,3 @@ Then open http://localhost:8000. Opening `index.html` directly from disk will no
 ## Deploy with GitHub Pages
 
 In the repository's **Settings → Pages**, choose **Deploy from a branch**, then branch `main` and folder `/docs`.
-
-## Model file parts
-
-GitHub rejects files over 100 MB, so the GGUF model is stored as three parts in `docs/models/`. The page joins them while loading. To rebuild the single file:
-
-```sh
-cat docs/models/SmolLM2-135M-Instruct-Q4_K_M.gguf.part* > SmolLM2-135M-Instruct-Q4_K_M.gguf
-```

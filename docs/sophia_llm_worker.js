@@ -2,9 +2,9 @@
 // Implements strict 2-exchange sliding window with NO summarization.
 importScripts('pretok.js', 'chatfmt.js');
 
-const family = 'qwen3';
-const T = { IM_END: SPECIALS_BY_FAMILY.qwen3['<|im_end|>'], NL: 198 };
-NO_THINK = '<think>\n\n</think>\n\n';
+const family = 'supra';
+const T = { IM_END: SPECIALS_BY_FAMILY.supra['<|im_end|>'], NL: 220 };
+NO_THINK = '';
 
 let w = null, mem = null, tbuf = 0, obuf = 0, stopFlag = false, threads = 1, simd = 'simd128';
 const helpers = [];
@@ -115,16 +115,12 @@ async function prefillIds(ids) {
   if (ids.length && w.step(ids[n], 1) !== 0) throw Error('context full');
 }
 
-async function chatWindow({ system, history, message, temp = 0.7, maxTokens = 96 }) {
+async function chatWindow({ system, message, temp = 0.7, maxTokens = 96 }) {
   stopFlag = false;
-  w.reset(); // Fresh KV for exact 2-exchange window (no summarization)
+  w.reset(); // Fresh KV every message — zero conversation memory (stateless)
 
-  // Build strictly alternating [trusted, untrusted, trusted, ...] parts for encodeParts()
   const turns = [];
   if (system) turns.push({ role: 'system', content: String(system) });
-  for (const m of (history || []).slice(-4)) {
-    turns.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '') });
-  }
   turns.push({ role: 'user', content: String(message || '') });
 
   const parts = [];
@@ -166,7 +162,7 @@ onmessage = ({ data }) => {
   queue = queue.then(async () => {
     try {
       if (data.type === 'load') await load(data.ctx || 512, data.threads || 1, data.url, data.bytes);
-      else if (data.type === 'chatWindow') await chatWindow(data);
+      else if (data.type === 'chatWindow' || data.type === 'chat') await chatWindow(data);
     } catch (e) {
       post('error', { text: String(e && e.message || e) });
     }

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SOPHIA // Super 8 Talker</title>
 <link rel="icon" href="./icon.png">
-<script src="./ort/ort.wasm.min.js"></script>
+<script src="./ort/ort.all.min.js"></script>
 <style>
 :root{
   color-scheme:dark;
@@ -385,7 +385,7 @@ main{
       <span class="gauge-tag">8mm Sound</span>
     </div>
     <div class="sys">
-      <span class="chip" id="llm-chip">SmolLM2-135M: …</span>
+      <span class="chip" id="llm-chip">Supra2.5-65M: …</span>
       <span class="chip" id="tts-chip">TTS: …</span>
       <span class="chip" id="lip-chip">Lip: …</span>
     </div>
@@ -408,7 +408,7 @@ main{
           <span>LLM <b id="stat-llm">--</b></span>
           <span>TTS <b id="stat-tts">--</b></span>
           <span>LIP <b id="stat-lip">--</b></span>
-          <span><b id="stat-win">0/2</b></span>
+          <span><b id="stat-win">0-MEM</b></span>
         </div>
       </div>
     </section>
@@ -417,10 +417,10 @@ main{
       <div class="mode-bar" role="tablist">
         <button type="button" class="mode-btn active" id="mode-chat" role="tab" aria-selected="true">Chat</button>
         <button type="button" class="mode-btn" id="mode-speak" role="tab" aria-selected="false">Speak</button>
-        <button type="button" class="mode-btn mode-clear" id="chat-clear" title="Clear 2-turn memory">Clear</button>
+        <button type="button" class="mode-btn mode-clear" id="chat-clear" title="Clear log">Clear</button>
       </div>
       <div class="chat-log" id="chat-log" aria-live="polite">
-        <div class="chat-empty" id="chat-empty">SUPER 8 TALKER · 100% OFFLINE · 2-TURN REEL</div>
+        <div class="chat-empty" id="chat-empty">SUPER 8 TALKER · 100% OFFLINE · STATELESS REEL</div>
       </div>
       <div class="composer">
         <textarea id="say" rows="1" maxlength="400" placeholder="Speak to the reel…" aria-label="Message to Sophia"></textarea>
@@ -433,7 +433,6 @@ main{
 <script type="module">
 import { melspectrogram, melChunkStarts, writeMelChunk } from "./mel.js?v=2";
 import { initSuper8FX } from "./fx_super8.js?v=3";
-import { Wllama } from "./wllama/index.min.js";
 
 const $ = (s) => document.querySelector(s);
 const idle = $("#idle");
@@ -452,12 +451,10 @@ const llmChip = $("#llm-chip");
 const ttsChip = $("#tts-chip");
 const lipChip = $("#lip-chip");
 
-const MODEL_BYTES = 400735168;
-const SYSTEM_PROMPT = ""; // Pure ChatML user/assistant turns
-const MAX_EXCHANGES = 2; // Strict 2-exchange history depth, no summarization
+const MODEL_BYTES = 65792000;
+const SYSTEM_PROMPT = ""; // Stateless single-turn ChatML
 
 let mode = "chat";
-let history = []; // [{role, content}], capped to MAX_EXCHANGES * 2 = 4 messages
 let busy = false;
 let audioCtx = null;
 let activeSource = null;
@@ -624,7 +621,8 @@ function ttsCall(type, payload = {}) {
 
 let lipSess = null;
 let boxData = null;
-let wllama = null;
+let llmWorker = null;
+let llmPending = null;
 
 function setStatus(msg, isErr = false) {
   statusEl.textContent = msg;
@@ -717,19 +715,18 @@ function writePredNCHWToCanvas(predBgr) {
   predCtx.putImageData(predImgData, 0, 0);
 }
 
-async function askSupra(userMsg) {
-  const t0 = performance.now();
-  const messages = [
-    ...history.slice(-(MAX_EXCHANGES * 2)),
-    { role: "user", content: userMsg },
-  ];
-  const res = await wllama.createChatCompletion({
-    messages,
-    temperature: 0.7,
-    max_tokens: 96,
+function askSupra(userMsg) {
+  return new Promise((resolve, reject) => {
+    llmPending = { resolve, reject };
+    llmWorker.postMessage({
+      type: "chat",
+      system: SYSTEM_PROMPT,
+      history: [],
+      message: userMsg,
+      temp: 0.7,
+      maxTokens: 96,
+    });
   });
-  const text = (res && res.choices && res.choices[0] && res.choices[0].message && res.choices[0].message.content) || "";
-  return { text, ms: Math.round(performance.now() - t0) };
 }
 
 async function speakText(spokenText) {
@@ -848,17 +845,11 @@ async function handleSend() {
       appendChat("user", text);
       sayEl.value = "";
       hudR.textContent = "THINKING";
-      setStatus("SmolLM2-135M thinking locally…");
+      setStatus("Supra2.5-65M thinking locally…");
       const r = await askSupra(text);
       $("#stat-llm").textContent = String(r.ms);
       toSpeak = cleanForSpeech(r.text);
       appendChat("sophia", toSpeak);
-      history.push({ role: "user", content: text });
-      history.push({ role: "assistant", content: toSpeak });
-      if (history.length > MAX_EXCHANGES * 2) {
-        history = history.slice(-(MAX_EXCHANGES * 2));
-      }
-      $("#stat-win").textContent = `${history.length / 2}/${MAX_EXCHANGES}`;
     }
     await speakText(toSpeak);
     hudR.textContent = "STANDBY";
@@ -891,9 +882,7 @@ const syncMode = () => {
 $("#mode-chat").addEventListener("click", () => { mode = "chat"; syncMode(); });
 $("#mode-speak").addEventListener("click", () => { mode = "speak"; syncMode(); });
 $("#chat-clear").addEventListener("click", () => {
-  history = [];
-  chatLog.innerHTML = `<div class="chat-empty" id="chat-empty">SUPER 8 TALKER · 100% OFFLINE · 2-TURN REEL</div>`;
-  $("#stat-win").textContent = `0/${MAX_EXCHANGES}`;
+  chatLog.innerHTML = `<div class="chat-empty" id="chat-empty">SUPER 8 TALKER · 100% OFFLINE · STATELESS REEL</div>`;
 });
 sayEl.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && mode === "chat") {
@@ -947,49 +936,59 @@ fetch("./avatar.mp4")
       ? Math.min(4, navigator.hardwareConcurrency || 2)
       : 1;
 
-    // 1. Load SmolLM2-135M-Instruct Q4_K_M GGUF via wllama (runs in its own Web Worker)
-    const llmReady = (async () => {
+    // 1. Load Supra 2.5 65M Q4_K_M via llm.asm (inference.wasm in Web Worker, zero memory)
+    const llmReady = new Promise((resolve, reject) => {
       const wantThreads = self.crossOriginIsolated
-        ? Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 2) - 1))
+        ? Math.max(1, Math.min(4, navigator.hardwareConcurrency || 2))
         : 1;
-      const noopCache = { list: async () => [], open: async () => null, clear: async () => {} };
-      wllama = new Wllama(
-        { default: new URL("./wllama/wllama.wasm", window.location.href).href },
-        { suppressNativeLog: true, cacheManager: noopCache },
-      );
-      // The GGUF is stored in parts because GitHub rejects files over 100 MB.
-      const parts = [0, 1, 2].map((i) => `./models/SmolLM2-135M-Instruct-Q4_K_M.gguf.part${i}`);
-      const total = 105454144;
-      const chunks = [];
-      let loaded = 0;
-      for (const url of parts) {
-        const resp = await fetch(url);
-        if (!resp.ok) throw new Error(`GGUF fetch HTTP ${resp.status}`);
-        const reader = resp.body.getReader();
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          chunks.push(value);
-          loaded += value.byteLength;
-          llmChip.textContent = `SmolLM2-135M: ${Math.min(99, Math.round((loaded / total) * 100))}%`;
+      llmWorker = new Worker("./sophia_llm_worker.js?v=4");
+      llmWorker.onerror = (e) => reject(new Error(e.message || "LLM worker error"));
+      llmWorker.onmessage = (e) => {
+        const d = e.data || {};
+        if (d.type === "progress") {
+          const pct = Math.min(99, Math.round((d.loaded / (d.total || MODEL_BYTES)) * 100));
+          llmChip.textContent = `Supra2.5-65M: ${pct}%`;
+        } else if (d.type === "ready") {
+          llmChip.textContent = `Supra2.5-65M: ready (${d.threads}T)`;
+          llmChip.classList.add("ok");
+          resolve();
+        } else if (d.type === "done" && llmPending) {
+          const p = llmPending; llmPending = null;
+          p.resolve({ text: d.text, ms: d.ms });
+        } else if (d.type === "error") {
+          const err = new Error(d.message || d.text || "LLM error");
+          if (llmPending) { const p = llmPending; llmPending = null; p.reject(err); }
+          else reject(err);
         }
-      }
-      if (loaded !== total) throw new Error(`GGUF truncated (${loaded} / ${total})`);
-      const blob = new Blob(chunks);
-      await wllama.loadModel([blob], { n_ctx: 512, n_threads: wantThreads });
-      llmChip.textContent = `SmolLM2-135M: ready (${wantThreads}T)`;
-      llmChip.classList.add("ok");
-    })();
+      };
+      llmWorker.postMessage({
+        type: "load",
+        ctx: 512,
+        threads: wantThreads,
+        url: new URL("./models/supra2.5-65m-q4_k_m.asmbin", window.location.href).href,
+        bytes: MODEL_BYTES,
+      });
+    });
 
-    // 2. Load SophiaTinyNet ONNX + face boxes
+    // 2. Load SophiaTinyNet ONNX (WebGPU with automatic WASM fallback) + face boxes
     const lipReady = (async () => {
       const [onnxBuf, boxes] = await Promise.all([
         fetch("./sophia_tiny.onnx").then((r) => r.arrayBuffer()),
         fetch("./sophia_boxes.json").then((r) => r.json()),
       ]);
       boxData = boxes;
-      lipSess = await ort.InferenceSession.create(onnxBuf, { executionProviders: ["wasm"] });
-      lipChip.textContent = `Lip ONNX: ${Math.round(onnxBuf.byteLength / 1024)} KB`;
+      let lipEp = "WASM";
+      if (typeof navigator !== "undefined" && navigator.gpu) {
+        try {
+          lipSess = await ort.InferenceSession.create(onnxBuf, { executionProviders: ["webgpu"] });
+          lipEp = "WebGPU";
+        } catch {
+          lipSess = await ort.InferenceSession.create(onnxBuf, { executionProviders: ["wasm"] });
+        }
+      } else {
+        lipSess = await ort.InferenceSession.create(onnxBuf, { executionProviders: ["wasm"] });
+      }
+      lipChip.textContent = `Lip ONNX: ${Math.round(onnxBuf.byteLength / 1024)} KB (${lipEp})`;
       lipChip.classList.add("ok");
     })();
 
