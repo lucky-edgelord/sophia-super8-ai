@@ -589,6 +589,11 @@ for (const ev of ["pointerdown", "keydown", "touchstart"]) {
 const fx = initSuper8FX({ canvas: fxCanvas, idleVideo: idle, liveCanvas });
 
 // Offscreen 96x96 canvases
+// Off-screen snapshot of the idle frame a mouth prediction is made for. The lip worker answers
+// asynchronously, so the visible canvas is only updated once frame + mouth are both ready.
+const snapCanvas = document.createElement("canvas");
+snapCanvas.width = 512; snapCanvas.height = 512;
+const snapCtx = snapCanvas.getContext("2d");
 const cropCanvas = document.createElement("canvas");
 cropCanvas.width = 96; cropCanvas.height = 96;
 const cropCtx = cropCanvas.getContext("2d", { willReadFrequently: true });
@@ -766,12 +771,14 @@ async function playSynthesizedSegment(tRes, isFirst, isLast) {
         const fIdx = Math.max(0, Math.min(nLipFrames - 1, Math.floor(elapsed * fps)));
         const idleIdx = Math.floor((idle.currentTime || 0) * fps) % boxes.length;
         const box = boxes[idleIdx];
-        liveCtx.drawImage(idle, 0, 0, 512, 512);
         if (box) {
           const [x1, y1, x2, y2] = box;
           const bw = x2 - x1;
           const bh = y2 - y1;
-          cropCtx.drawImage(liveCanvas, x1, y1, bw, bh, 0, 0, 96, 96);
+          // Snapshot this idle frame and crop the face from it; the live canvas keeps showing the
+          // previous composited frame until the new mouth is ready (no bare idle frame in between).
+          snapCtx.drawImage(idle, 0, 0, 512, 512);
+          cropCtx.drawImage(snapCanvas, x1, y1, bw, bh, 0, 0, 96, 96);
           const rgba = cropCtx.getImageData(0, 0, 96, 96).data;
 
           const out = await lipCall("frame", { idx: fIdx, rgba }, [rgba.buffer]);
@@ -780,7 +787,11 @@ async function playSynthesizedSegment(tRes, isFirst, isLast) {
           TEST_METRICS.lipFrames++;
           predImgData.data.set(out.rgba); // mouth RGBA with the feathered face mask as alpha
           predCtx.putImageData(predImgData, 0, 0);
+          // Composite the snapshot and its mouth onto the live canvas in one go.
+          liveCtx.drawImage(snapCanvas, 0, 0, 512, 512);
           liveCtx.drawImage(predCanvas, 0, 0, 96, 96, x1, y1, bw, bh);
+        } else {
+          liveCtx.drawImage(idle, 0, 0, 512, 512);
         }
         if (fx) {
           if (!blendedIn) {
