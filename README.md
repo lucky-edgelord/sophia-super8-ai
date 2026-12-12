@@ -21,6 +21,14 @@ A talking-head chat app styled like a Super 8 projector. The language model, spe
 
 The first load downloads about 55 MB, so give it a moment.
 
+## Threads on GitHub Pages
+
+Multithreaded WASM (LLM, TTS, lip sync) needs a cross-origin-isolated page, which needs COOP/COEP
+headers that GitHub Pages can't send. `docs/coi-serviceworker.js`
+([coi-serviceworker](https://github.com/gzuidhof/coi-serviceworker), MIT) adds them in a service worker.
+It touches only the page and worker scripts, so large files load at full speed. The first visit reloads
+once. Without service workers (e.g. WebXDC) everything still runs, on one thread.
+
 ## Run locally
 
 ```sh

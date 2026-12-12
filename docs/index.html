@@ -4,6 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SOPHIA // Super 8 Talker</title>
+<!-- GitHub Pages can't send COOP/COEP headers, so this service worker adds them. That makes the page
+     cross-origin isolated, which unlocks SharedArrayBuffer and multithreaded WASM for the LLM, TTS and
+     lip sync. First visit reloads once. Does nothing where service workers are unavailable (e.g. WebXDC). -->
+<script src="./coi-serviceworker.js"></script>
 <link rel="icon" href="./icon.png">
 <script src="./ort/ort.wasm.min.js"></script>
 <style>
