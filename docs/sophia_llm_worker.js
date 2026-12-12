@@ -1,6 +1,6 @@
 // Standalone Supra 2.5 65M WASM worker for Sophia Solo (Web + WebXDC).
 // Implements strict 2-exchange sliding window with NO summarization.
-importScripts('pretok.js', 'chatfmt.js');
+importScripts('pretok.js', 'chatfmt.js', 'sophia_router.js?v=9');
 
 const family = 'supra';
 const T = { IM_END: SPECIALS_BY_FAMILY.supra['<|im_end|>'], NL: 220 };
@@ -115,37 +115,52 @@ async function prefillIds(ids) {
   if (ids.length && w.step(ids[n], 1) !== 0) throw Error('context full');
 }
 
-async function chatWindow({ system, message, temp = 0.7, maxTokens = 96 }) {
-  stopFlag = false;
-  w.reset(); // Fresh KV every message — zero conversation memory (stateless)
-
-  const turns = [];
-  if (system) turns.push({ role: 'system', content: String(system) });
-  turns.push({ role: 'user', content: String(message || '') });
-
-  const parts = [];
-  for (let i = 0; i < turns.length; i++) {
-    const prefix = (i === 0 ? '' : '<|im_end|>\n') + `<|im_start|>${turns[i].role}\n`;
-    parts.push(prefix, turns[i].content);
+function cleanAndCheckRepeat(rawText) {
+  const sents = rawText.match(/[^.!?]+[.!?]+/g);
+  if (!sents || sents.length < 2) return { stop: false, text: rawText };
+  const norm = (s) => s.toLowerCase().replace(/[^a-z0-9\s]+/g, '').trim();
+  const kept = [];
+  for (const s of sents) {
+    const n = norm(s);
+    const words = new Set(n.split(/\s+/).filter((w) => w.length > 2));
+    const isDup = kept.some((k) => {
+      const kn = norm(k);
+      if (kn === n || kn.includes(n) || n.includes(kn)) return true;
+      const kw = new Set(kn.split(/\s+/).filter((w) => w.length > 2));
+      let overlap = 0;
+      for (const w of words) if (kw.has(w)) overlap++;
+      return words.size >= 3 && overlap / Math.min(words.size, kw.size || 1) >= 0.65;
+    });
+    if (isDup) return { stop: true, text: kept.join(' ').trim() };
+    kept.push(s.trim());
+    if (kept.length >= 2) return { stop: true, text: kept.join(' ').trim() };
   }
-  parts.push('<|im_end|>\n<|im_start|>assistant\n' + NO_THINK);
+  return { stop: false, text: rawText };
+}
 
-  const ids = encodeParts(parts, encode, family);
+async function chatWindow({ system, message, temp = 0.15, maxTokens = 56 }) {
+  stopFlag = false;
+  w.reset(); // Stateless 0-MEM
+
+  const msg = String(message || '').trim();
+  const ctx = routeSophiaContext(msg);
+  const ids = [1, ...encode(` [CTX: ${ctx}]\nUser: ${msg}\nSophia:`)];
   const t0 = performance.now();
   await prefillIds(ids);
 
   const dec = new TextDecoder('utf-8');
-  let text = '';
-  let genTokens = 0;
+  let text = '', genTokens = 0;
   for (;;) {
-    const tok = temp > 0 ? w.sample(temp, 0.8, 20) : w.sample(0, 1, 1);
-    if (w.is_eos(tok) || tok === T.IM_END || tok === 0) break;
+    const tok = temp > 0 ? w.sample(temp, 0.75, 8) : w.sample(0, 1, 1);
+    if (w.is_eos(tok) || tok === 2 || tok === 0) break;
     const piece = dec.decode(new Uint8Array(mem.buffer, w.tok_ptr(tok), w.tok_len(tok)).slice(), { stream: true });
     text += piece;
-    if (text.includes('<|im_end|>') || text.includes('<|im_start|>') || text.includes('<|endoftext|>')) {
-      text = text.split('<|')[0];
+    if (text.includes('</s>') || text.includes('\nUser:') || text.includes('User:')) {
+      text = text.split(/<\/s>|\n?User:/)[0];
       break;
     }
+    const chk = cleanAndCheckRepeat(text);
+    if (chk.stop) { text = chk.text; break; }
     genTokens++;
     post('token', { text: piece });
     await tick();
@@ -153,12 +168,13 @@ async function chatWindow({ system, message, temp = 0.7, maxTokens = 96 }) {
     if (w.step(tok, 1) !== 0) break;
   }
   const ms = Math.round(performance.now() - t0);
-  post('done', { text, genTokens, ms });
+  post('done', { text: text.trim(), genTokens, ms });
 }
 
 let queue = Promise.resolve();
 onmessage = ({ data }) => {
   if (data.type === 'stop') { stopFlag = true; return; }
+  if (data.type === 'clear') { if (typeof resetSophiaRouter === 'function') resetSophiaRouter(); return; }
   queue = queue.then(async () => {
     try {
       if (data.type === 'load') await load(data.ctx || 512, data.threads || 1, data.url, data.bytes);

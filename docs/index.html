@@ -385,7 +385,7 @@ main{
       <span class="gauge-tag">8mm Sound</span>
     </div>
     <div class="sys">
-      <span class="chip" id="llm-chip">Supra2.5-65M: …</span>
+      <span class="chip" id="llm-chip">Sophia-25M NPC: …</span>
       <span class="chip" id="tts-chip">TTS: …</span>
       <span class="chip" id="lip-chip">Lip: …</span>
     </div>
@@ -451,7 +451,7 @@ const llmChip = $("#llm-chip");
 const ttsChip = $("#tts-chip");
 const lipChip = $("#lip-chip");
 
-const MODEL_BYTES = 65792000;
+const MODEL_BYTES = 30525504;
 const SYSTEM_PROMPT = ""; // Stateless single-turn ChatML
 
 let mode = "chat";
@@ -751,10 +751,9 @@ function askSupra(userMsg, onToken) {
     llmWorker.postMessage({
       type: "chat",
       system: SYSTEM_PROMPT,
-      history: [],
       message: userMsg,
-      temp: 0.7,
-      maxTokens: 96,
+      temp: 0.15,
+      maxTokens: 56,
     });
   });
 }
@@ -890,7 +889,7 @@ async function handleSend() {
       appendChat("user", text);
       sayEl.value = "";
       hudR.textContent = "THINKING";
-      setStatus("Supra2.5-65M streaming locally…");
+      setStatus("Sophia-25M NPC streaming locally…");
 
       // Create live-streaming Sophia bubble + sentence-pipelined TTS queue
       const bubble = appendChat("sophia", "");
@@ -971,6 +970,7 @@ $("#mode-chat").addEventListener("click", () => { mode = "chat"; syncMode(); });
 $("#mode-speak").addEventListener("click", () => { mode = "speak"; syncMode(); });
 $("#chat-clear").addEventListener("click", () => {
   chatLog.innerHTML = `<div class="chat-empty" id="chat-empty">SUPER 8 TALKER · 100% OFFLINE · STATELESS REEL</div>`;
+  if (llmWorker) llmWorker.postMessage({ type: "clear" });
 });
 sayEl.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && mode === "chat") {
@@ -1029,15 +1029,15 @@ fetch("./avatar.mp4")
       const wantThreads = self.crossOriginIsolated
         ? Math.max(1, Math.min(4, navigator.hardwareConcurrency || 2))
         : 1;
-      llmWorker = new Worker("./sophia_llm_worker.js?v=4");
+      llmWorker = new Worker("./sophia_llm_worker.js?v=9");
       llmWorker.onerror = (e) => reject(new Error(e.message || "LLM worker error"));
       llmWorker.onmessage = (e) => {
         const d = e.data || {};
         if (d.type === "progress") {
           const pct = Math.min(99, Math.round((d.loaded / (d.total || MODEL_BYTES)) * 100));
-          llmChip.textContent = `Supra2.5-65M: ${pct}%`;
+          llmChip.textContent = `Sophia-25M NPC: ${pct}%`;
         } else if (d.type === "ready") {
-          llmChip.textContent = `Supra2.5-65M: ready (${d.threads}T)`;
+          llmChip.textContent = `Sophia-25M NPC: ready (${d.threads}T)`;
           llmChip.classList.add("ok");
           resolve();
         } else if (d.type === "token" && llmPending) {
@@ -1059,7 +1059,7 @@ fetch("./avatar.mp4")
         type: "load",
         ctx: 512,
         threads: wantThreads,
-        url: new URL("./models/supra2.5-65m-q4_k_m.asmbin", window.location.href).href,
+        url: new URL("./models/sophia-supra2-25m-q6_k.asmbin", window.location.href).href,
         bytes: MODEL_BYTES,
       });
     });
