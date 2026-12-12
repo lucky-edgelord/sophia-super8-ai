@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SOPHIA // Super 8 Talker</title>
-<script src="./rt_loader.js?v=3"></script>
 <!-- GitHub Pages can't send COOP/COEP headers, so this service worker adds them. That makes the page
      cross-origin isolated, which unlocks SharedArrayBuffer and multithreaded WASM for the LLM, TTS and
      lip sync. First visit reloads once. Does nothing where service workers are unavailable (e.g. WebXDC). -->
 <script src="./coi-serviceworker.js"></script>
 <link rel="icon" href="./icon.png">
+<script src="./ort/ort.wasm.min.js"></script>
 <style>
 :root{
   color-scheme:dark;
@@ -435,6 +435,7 @@ main{
 </div>
 
 <script type="module">
+import { melspectrogram, melChunkStarts, writeMelChunk } from "./mel.js?v=2";
 import { initSuper8FX } from "./fx_super8.js?v=3";
 
 const $ = (s) => document.querySelector(s);
@@ -454,6 +455,7 @@ const llmChip = $("#llm-chip");
 const ttsChip = $("#tts-chip");
 const lipChip = $("#lip-chip");
 
+const MODEL_BYTES = 30525504;
 const SYSTEM_PROMPT = ""; // Stateless single-turn ChatML
 
 let mode = "chat";
@@ -589,11 +591,6 @@ for (const ev of ["pointerdown", "keydown", "touchstart"]) {
 const fx = initSuper8FX({ canvas: fxCanvas, idleVideo: idle, liveCanvas });
 
 // Offscreen 96x96 canvases
-// Off-screen snapshot of the idle frame a mouth prediction is made for. The lip worker answers
-// asynchronously, so the visible canvas is only updated once frame + mouth are both ready.
-const snapCanvas = document.createElement("canvas");
-snapCanvas.width = 512; snapCanvas.height = 512;
-const snapCtx = snapCanvas.getContext("2d");
 const cropCanvas = document.createElement("canvas");
 cropCanvas.width = 96; cropCanvas.height = 96;
 const cropCtx = cropCanvas.getContext("2d", { willReadFrequently: true });
@@ -603,7 +600,7 @@ const predCtx = predCanvas.getContext("2d");
 const predImgData = predCtx.createImageData(96, 96);
 
 // Off-main-thread Pocket TTS worker (keeps WebGL2 + idle video smooth during synthesis)
-const ttsWorker = new Worker("./tts_worker.js?v=3");
+const ttsWorker = new Worker("./tts_worker.js?v=1");
 let ttsReqId = 1;
 const ttsPending = new Map();
 ttsWorker.onmessage = ({ data }) => {
@@ -626,30 +623,7 @@ function ttsCall(type, payload = {}) {
   });
 }
 
-// Lip-sync worker: a second instance of the same sophia_rt.wasm (mel spectrogram + SophiaTinyNet)
-const lipWorker = new Worker("./lip_worker.js?v=3");
-let lipReqId = 1;
-const lipPending = new Map();
-lipWorker.onmessage = ({ data }) => {
-  const p = lipPending.get(data.id);
-  if (!p) return;
-  lipPending.delete(data.id);
-  if (data.ok) p.resolve(data);
-  else p.reject(new Error(data.error || "lip worker error"));
-};
-lipWorker.onerror = (e) => {
-  const err = new Error(e.message || "lip worker failed");
-  for (const p of lipPending.values()) p.reject(err);
-  lipPending.clear();
-};
-function lipCall(type, payload = {}, transfer = []) {
-  const id = lipReqId++;
-  return new Promise((resolve, reject) => {
-    lipPending.set(id, { resolve, reject });
-    lipWorker.postMessage({ id, type, ...payload }, transfer);
-  });
-}
-
+let lipSess = null;
 let boxData = null;
 let llmWorker = null;
 let llmPending = null;
@@ -698,6 +672,71 @@ function appendChat(role, text) {
   return div;
 }
 
+function resampleLinear(src, fromRate, toRate) {
+  if (fromRate === toRate) return src;
+  const outLen = Math.max(1, Math.round((src.length * toRate) / fromRate));
+  const out = new Float32Array(outLen);
+  const ratio = fromRate / toRate;
+  for (let i = 0; i < outLen; i++) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    out[i] = (src[idx] || 0) * (1 - frac) + (src[Math.min(src.length - 1, idx + 1)] || 0) * frac;
+  }
+  return out;
+}
+
+function buildFaceInputNCHW(rgba96, out6) {
+  const HW = 96 * 96;
+  for (let y = 0; y < 96; y++) {
+    const masked = y >= 48;
+    const row = y * 96;
+    for (let x = 0; x < 96; x++) {
+      const p = row + x;
+      const i = p * 4;
+      const r = rgba96[i] / 255;
+      const g = rgba96[i + 1] / 255;
+      const b = rgba96[i + 2] / 255;
+      out6[p] = masked ? 0 : b;
+      out6[HW + p] = masked ? 0 : g;
+      out6[2 * HW + p] = masked ? 0 : r;
+      out6[3 * HW + p] = b;
+      out6[4 * HW + p] = g;
+      out6[5 * HW + p] = r;
+    }
+  }
+}
+
+// Precomputed 96x96 super-ellipse (p=4, ~7% feather) alpha mask to eliminate hard face-box seams
+const FACE_ALPHA = (() => {
+  const a = new Uint8Array(96 * 96);
+  const cx = 47.5, cy = 49.0, rx = 43.5, ry = 43.5;
+  for (let y = 0; y < 96; y++) {
+    const dy = Math.abs((y - cy) / ry);
+    const dy4 = dy * dy * dy * dy;
+    for (let x = 0; x < 96; x++) {
+      const dx = Math.abs((x - cx) / rx);
+      const r = Math.pow(dx * dx * dx * dx + dy4, 0.25);
+      // 1.0 inside 0.86, smooth falloff to 0.0 at 1.00 (~7% edge feather)
+      const alpha = r <= 0.86 ? 1 : (r >= 1.0 ? 0 : (1.0 - r) / 0.14);
+      a[y * 96 + x] = Math.round(alpha * alpha * (3 - 2 * alpha) * 255);
+    }
+  }
+  return a;
+})();
+
+function writePredNCHWToCanvas(predBgr) {
+  const HW = 96 * 96;
+  const dst = predImgData.data;
+  for (let p = 0, j = 0; p < HW; p++, j += 4) {
+    dst[j] = Math.max(0, Math.min(255, Math.round(predBgr[2 * HW + p] * 255)));
+    dst[j + 1] = Math.max(0, Math.min(255, Math.round(predBgr[HW + p] * 255)));
+    dst[j + 2] = Math.max(0, Math.min(255, Math.round(predBgr[p] * 255)));
+    dst[j + 3] = FACE_ALPHA[p];
+  }
+  predCtx.putImageData(predImgData, 0, 0);
+}
+
 const TEST_METRICS = (window.__SOPHIA_TEST__ = {
   ready: false,
   bootMs: 0,
@@ -729,9 +768,10 @@ async function playSynthesizedSegment(tRes, isFirst, isLast) {
   $("#stat-tts").textContent = String(tRes.ms);
   TEST_METRICS.ttsMs += tRes.ms;
 
+  const pcm16k = resampleLinear(tRes.pcm24k, tRes.sampleRate, 16000);
+  const mel = await melspectrogram(pcm16k);
   const fps = boxData.fps || 24;
-  // mel spectrogram for this sentence, computed in the lip worker (copy: the audio buffer keeps pcm24k)
-  const { frames: nLipFrames } = await lipCall("audio", { pcm: tRes.pcm24k.slice(), fps });
+  const starts = melChunkStarts(mel.frames, fps);
 
   const audioBuf = audioCtx.createBuffer(1, tRes.pcm24k.length, tRes.sampleRate);
   audioBuf.copyToChannel(tRes.pcm24k, 0);
@@ -741,7 +781,10 @@ async function playSynthesizedSegment(tRes, isFirst, isLast) {
   srcNode.connect(s8.voiceIn);
   activeSource = srcNode;
 
+  const ort = window.ort;
   const boxes = boxData.boxes;
+  const melChunk = new Float32Array(80 * 16);
+  const faceBuf = new Float32Array(6 * 96 * 96);
   const startAudioTime = audioCtx.currentTime + 0.02;
   const durS = audioBuf.duration;
   let lipMsSum = 0;
@@ -768,30 +811,29 @@ async function playSynthesizedSegment(tRes, isFirst, isLast) {
       if (inFlight) { requestAnimationFrame(step); return; }
       inFlight = true;
       try {
-        const fIdx = Math.max(0, Math.min(nLipFrames - 1, Math.floor(elapsed * fps)));
+        const fIdx = Math.max(0, Math.min(starts.length - 1, Math.floor(elapsed * fps)));
         const idleIdx = Math.floor((idle.currentTime || 0) * fps) % boxes.length;
         const box = boxes[idleIdx];
+        liveCtx.drawImage(idle, 0, 0, 512, 512);
         if (box) {
           const [x1, y1, x2, y2] = box;
           const bw = x2 - x1;
           const bh = y2 - y1;
-          // Snapshot this idle frame and crop the face from it; the live canvas keeps showing the
-          // previous composited frame until the new mouth is ready (no bare idle frame in between).
-          snapCtx.drawImage(idle, 0, 0, 512, 512);
-          cropCtx.drawImage(snapCanvas, x1, y1, bw, bh, 0, 0, 96, 96);
+          cropCtx.drawImage(liveCanvas, x1, y1, bw, bh, 0, 0, 96, 96);
           const rgba = cropCtx.getImageData(0, 0, 96, 96).data;
+          buildFaceInputNCHW(rgba, faceBuf);
+          writeMelChunk(mel, starts[fIdx], melChunk, 0);
 
-          const out = await lipCall("frame", { idx: fIdx, rgba }, [rgba.buffer]);
-          lipMsSum += out.ms; // compute time inside the lip worker
+          const t0 = performance.now();
+          const out = await lipSess.run({
+            mel: new ort.Tensor("float32", melChunk, [1, 1, 80, 16]),
+            face: new ort.Tensor("float32", faceBuf, [1, 6, 96, 96]),
+          });
+          lipMsSum += performance.now() - t0;
           lipFrames++;
           TEST_METRICS.lipFrames++;
-          predImgData.data.set(out.rgba); // mouth RGBA with the feathered face mask as alpha
-          predCtx.putImageData(predImgData, 0, 0);
-          // Composite the snapshot and its mouth onto the live canvas in one go.
-          liveCtx.drawImage(snapCanvas, 0, 0, 512, 512);
+          writePredNCHWToCanvas(out.prediction.data);
           liveCtx.drawImage(predCanvas, 0, 0, 96, 96, x1, y1, bw, bh);
-        } else {
-          liveCtx.drawImage(idle, 0, 0, 512, 512);
         }
         if (fx) {
           if (!blendedIn) {
@@ -980,22 +1022,25 @@ fetch("./avatar.mp4")
 // Boot all 3 offline models
 (async () => {
   try {
-    // 0. One file, sophia_rt(_rs).wasm: Rust TTS + lip sync, with the llm.asm engine and the chat
-    //    model as custom sections. Downloaded and compiled once, then the module goes to each worker.
-    const rtModule = await self.fetchSophiaRuntime("./", (f) => {
-      llmChip.textContent = `Sophia runtime: ${Math.min(99, Math.round(f * 100))}%`;
-    });
+    const ort = window.ort;
+    ort.env.wasm.wasmPaths = new URL("./ort/", window.location.href).href;
+    ort.env.wasm.numThreads = self.crossOriginIsolated
+      ? Math.min(4, navigator.hardwareConcurrency || 2)
+      : 1;
 
-    // 1. Supra 2.5 25M chat model on llm.asm (engine + model from the runtime file, own worker)
+    // 1. Load Supra 2.5 65M Q4_K_M via llm.asm (inference.wasm in Web Worker, zero memory)
     const llmReady = new Promise((resolve, reject) => {
       const wantThreads = self.crossOriginIsolated
         ? Math.max(1, Math.min(4, navigator.hardwareConcurrency || 2))
         : 1;
-      llmWorker = new Worker("./sophia_llm_worker.js?v=10");
+      llmWorker = new Worker("./sophia_llm_worker.js?v=9");
       llmWorker.onerror = (e) => reject(new Error(e.message || "LLM worker error"));
       llmWorker.onmessage = (e) => {
         const d = e.data || {};
-        if (d.type === "ready") {
+        if (d.type === "progress") {
+          const pct = Math.min(99, Math.round((d.loaded / (d.total || MODEL_BYTES)) * 100));
+          llmChip.textContent = `Sophia-25M NPC: ${pct}%`;
+        } else if (d.type === "ready") {
           llmChip.textContent = `Sophia-25M NPC: ready (${d.threads}T)`;
           llmChip.classList.add("ok");
           resolve();
@@ -1018,24 +1063,26 @@ fetch("./avatar.mp4")
         type: "load",
         ctx: 512,
         threads: wantThreads,
-        module: rtModule,
+        url: new URL("./models/sophia-supra2-25m-q6_k.asmbin", window.location.href).href,
+        bytes: MODEL_BYTES,
       });
     });
 
-    // 2. Lip sync (SophiaTinyNet on sophia_rt.wasm, own worker) + face boxes
+    // 2. Load SophiaTinyNet ONNX (WASM) + face boxes
     const lipReady = (async () => {
-      const [boxes, info] = await Promise.all([
+      const [onnxBuf, boxes] = await Promise.all([
+        fetch("./sophia_tiny.onnx").then((r) => r.arrayBuffer()),
         fetch("./sophia_boxes.json").then((r) => r.json()),
-        lipCall("load", { module: rtModule }),
       ]);
       boxData = boxes;
-      lipChip.textContent = `Lip: Rust${info.relaxed ? " (relaxed SIMD)" : ""}`;
+      lipSess = await ort.InferenceSession.create(onnxBuf, { executionProviders: ["wasm"] });
+      lipChip.textContent = `Lip ONNX: ${Math.round(onnxBuf.byteLength / 1024)} KB`;
       lipChip.classList.add("ok");
     })();
 
-    // 3. Load Pocket TTS 2M (Rust runtime, sophia_rt.wasm) off-main-thread
+    // 3. Load Pocket TTS 2M ONNX off-main-thread
     const ttsReady = (async () => {
-      await ttsCall("load", { module: rtModule });
+      await ttsCall("load", { baseUrl: "./pocket_tts" });
       ttsChip.textContent = "Pocket TTS 2M: ready";
       ttsChip.classList.add("ok");
     })();
