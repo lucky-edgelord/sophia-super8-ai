@@ -4,6 +4,8 @@ A talking-head chat app styled like a Super 8 projector. The language model, spe
 
 **Live site:** https://lucky-edgelord.github.io/sophia-super8-ai/
 
+**Omni page (camera + mic, she talks back):** https://lucky-edgelord.github.io/sophia-super8-ai/omni.html
+
 ## Features
 
 - **Chat:** talk to Sophia. Replies stream in and are spoken sentence by sentence. Each message is answered on its own, with no memory of earlier ones.
@@ -49,6 +51,8 @@ In the repository's **Settings → Pages**, choose **Deploy from a branch**, the
 
 
 ## Omni page: camera + mic, no text (`docs/omni.html`)
+
+**Open it:** https://lucky-edgelord.github.io/sophia-super8-ai/omni.html
 
 A second Sophia page whose only controls are **mic**, **camera** and **fullscreen**. You talk; she answers
 out loud, with lip sync, and if the camera is on she can see you. Everything runs in the browser.
