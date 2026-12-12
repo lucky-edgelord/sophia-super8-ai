@@ -1,0 +1,90 @@
+{
+ "lm": {
+  "size": 575411136,
+  "parts": [
+   {
+    "file": "lm.00.bin",
+    "size": 50331648
+   },
+   {
+    "file": "lm.01.bin",
+    "size": 50331648
+   },
+   {
+    "file": "lm.02.bin",
+    "size": 50331648
+   },
+   {
+    "file": "lm.03.bin",
+    "size": 50331648
+   },
+   {
+    "file": "lm.04.bin",
+    "size": 50331648
+   },
+   {
+    "file": "lm.05.bin",
+    "size": 50331648
+   },
+   {
+    "file": "lm.06.bin",
+    "size": 50331648
+   },
+   {
+    "file": "lm.07.bin",
+    "size": 50331648
+   },
+   {
+    "file": "lm.08.bin",
+    "size": 50331648
+   },
+   {
+    "file": "lm.09.bin",
+    "size": 50331648
+   },
+   {
+    "file": "lm.10.bin",
+    "size": 50331648
+   },
+   {
+    "file": "lm.11.bin",
+    "size": 21763008
+   }
+  ]
+ },
+ "whisper": {
+  "size": 98034016,
+  "parts": [
+   {
+    "file": "whisper.00.bin",
+    "size": 50331648
+   },
+   {
+    "file": "whisper.01.bin",
+    "size": 47702368
+   }
+  ]
+ },
+ "clip": {
+  "size": 93825472,
+  "parts": [
+   {
+    "file": "clip.00.bin",
+    "size": 50331648
+   },
+   {
+    "file": "clip.01.bin",
+    "size": 43493824
+   }
+  ]
+ },
+ "snac": {
+  "size": 26283812,
+  "parts": [
+   {
+    "file": "snac.00.bin",
+    "size": 26283812
+   }
+  ]
+ }
+}

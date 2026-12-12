@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SOPHIA // Super 8 Omni</title>
+<!-- Adds COOP/COEP on GitHub Pages so the page is cross-origin isolated (threads). First visit reloads once. -->
+<script src="./coi-serviceworker.js"></script>
+<script src="./ort/ort.wasm.min.js"></script>
+<style>
+:root{color-scheme:dark;--amber:#e3a23a;--gold:#ebb22f;--red:#d94426;--ink:#f2e8d5}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0;overflow:hidden;background:#070605;color:var(--ink);
+  font:14px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,system-ui,sans-serif}
+.stage{position:fixed;inset:0;background:#070605;overflow:hidden}
+.layer{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#070605}
+#idle{z-index:1}
+#live-canvas{z-index:2;background:transparent}
+#fx-canvas{z-index:3;background:#070605}
+.stage:fullscreen .layer,.stage:-webkit-full-screen .layer,.stage.fs-fallback .layer{object-fit:cover;object-position:center 22%}
+@media(orientation:portrait){.stage:fullscreen .layer,.stage:-webkit-full-screen .layer,.stage.fs-fallback .layer{object-position:center 30%}}
+.hud{position:absolute;left:max(10px,env(safe-area-inset-left));top:max(8px,env(safe-area-inset-top));
+  font:700 9.5px/1 ui-monospace,"SF Mono",Menlo,monospace;letter-spacing:.09em;color:rgba(242,232,213,.85);
+  background:rgba(12,10,8,.58);padding:3px 6px;border-radius:3px;pointer-events:none;z-index:5}
+.hud.r{left:auto;right:max(10px,env(safe-area-inset-right));color:var(--amber);border:1px solid rgba(227,162,58,.35)}
+.hud.r.on-air{color:#fff;background:rgba(217,68,38,.85);border-color:rgba(255,140,105,.6)}
+.hud.r.err{color:#fff;background:rgba(120,30,20,.9)}
+#cam-preview{position:absolute;z-index:5;left:max(10px,env(safe-area-inset-left));top:calc(max(8px,env(safe-area-inset-top)) + 22px);
+  width:96px;aspect-ratio:4/3;object-fit:cover;border-radius:4px;border:1px solid rgba(227,162,58,.45);transform:scaleX(-1);background:#000}
+.controls{position:absolute;z-index:6;right:max(14px,env(safe-area-inset-right));bottom:max(14px,env(safe-area-inset-bottom));display:flex;gap:10px}
+.ctl{width:48px;height:48px;display:grid;place-items:center;border-radius:50%;background:rgba(18,15,12,.76);color:var(--amber);
+  border:1px solid rgba(227,162,58,.45);cursor:pointer;backdrop-filter:blur(4px);padding:0}
+.ctl svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.ctl:hover{border-color:var(--gold);color:#fff}
+.ctl:disabled{opacity:.4;cursor:default}
+.ctl.on{background:rgba(217,68,38,.85);border-color:rgba(255,140,105,.7);color:#fff}
+.ctl.on.hot{box-shadow:0 0 0 3px rgba(255,140,105,.35)}
+.ctl .slash{display:none}
+.ctl:not(.on) .slash{display:block}
+</style>
+</head>
+<body>
+<div class="stage" id="stage">
+  <span class="hud">SUPER 8 · 24 FPS</span>
+  <span class="hud r" id="hud-r" role="status" aria-live="polite">LOADING</span>
+  <video id="idle" class="layer" src="./avatar.mp4" autoplay muted loop playsinline preload="auto"></video>
+  <canvas id="live-canvas" class="layer" width="512" height="512" hidden></canvas>
+  <canvas id="fx-canvas" class="layer" width="512" height="512" hidden></canvas>
+  <video id="cam-preview" muted playsinline hidden></video>
+  <div class="controls">
+    <button class="ctl" id="mic-btn" type="button" title="Microphone" aria-label="Microphone" aria-pressed="false" disabled>
+      <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/><path class="slash" d="M4 4l16 16"/></svg>
+    </button>
+    <button class="ctl" id="cam-btn" type="button" title="Camera" aria-label="Camera" aria-pressed="false" disabled>
+      <svg viewBox="0 0 24 24"><rect x="3" y="7" width="13" height="10" rx="2"/><path d="M16 11l5-3v8l-5-3z"/><path class="slash" d="M4 4l16 16"/></svg>
+    </button>
+    <button class="ctl" id="fs-btn" type="button" title="Toggle fullscreen" aria-label="Toggle fullscreen">
+      <svg viewBox="0 0 24 24" id="fs-icon"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+    </button>
+  </div>
+</div>
+
+<script type="module">
+import { melspectrogram, writeMelChunk } from "./mel.js?v=2";
+import { initSuper8FX } from "./fx_super8.js?v=3";
+
+const $ = (s) => document.querySelector(s);
+const stage = $("#stage"), idle = $("#idle"), liveCanvas = $("#live-canvas"), fxCanvas = $("#fx-canvas");
+const hud = $("#hud-r"), micBtn = $("#mic-btn"), camBtn = $("#cam-btn"), fsBtn = $("#fs-btn"), camPreview = $("#cam-preview");
+const liveCtx = liveCanvas.getContext("2d", { willReadFrequently: true });
+const T = (window.__OMNI_TEST__ = { turnRef: null, ready: false, turns: 0, heardMs: 0, firstAudioMs: 0, sps: 0, underruns: 0, lipFrames: 0, chunks: 0, errors: [] });
+
+const setHud = (text, cls = "") => { hud.textContent = text; hud.className = "hud r" + (cls ? " " + cls : ""); };
+
+// ------------------------------------------------------------------ Super 8 audio chain (as on the main page)
+let audioCtx = null, super8 = null;
+function ensureAudio() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (super8) return super8;
+  const hp = audioCtx.createBiquadFilter(); hp.type = "highpass"; hp.frequency.value = 180; hp.Q.value = 0.7;
+  const mid = audioCtx.createBiquadFilter(); mid.type = "peaking"; mid.frequency.value = 2100; mid.Q.value = 1.1; mid.gain.value = 2.4;
+  const lp = audioCtx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 5200; lp.Q.value = 0.75;
+  const shaper = audioCtx.createWaveShaper();
+  const curve = new Float32Array(1024);
+  for (let i = 0; i < curve.length; i++) { const x = (i * 2) / (curve.length - 1) - 1; curve[i] = Math.tanh(x * 1.35) / Math.tanh(1.35); }
+  shaper.curve = curve; shaper.oversample = "2x";
+  const voiceGain = audioCtx.createGain(); voiceGain.gain.value = 1.05;
+  hp.connect(mid); mid.connect(lp); lp.connect(shaper); shaper.connect(voiceGain); voiceGain.connect(audioCtx.destination);
+  const sr = audioCtx.sampleRate, hissBuf = audioCtx.createBuffer(1, sr * 4, sr), ch = hissBuf.getChannelData(0);
+  let b0 = 0, b1 = 0, b2 = 0;
+  for (let i = 0; i < ch.length; i++) {
+    const w = Math.random() * 2 - 1;
+    b0 = 0.997 * b0 + w * 0.029; b1 = 0.985 * b1 + w * 0.032; b2 = 0.950 * b2 + w * 0.048;
+    let s = (b0 + b1 + b2 + w * 0.14) * 0.32;
+    if (Math.random() < 0.00018) s += (Math.random() * 2 - 1) * 0.45;
+    ch[i] = s;
+  }
+  const hissHp = audioCtx.createBiquadFilter(); hissHp.type = "highpass"; hissHp.frequency.value = 850;
+  const hissLp = audioCtx.createBiquadFilter(); hissLp.type = "lowpass"; hissLp.frequency.value = 6200;
+  const hissGain = audioCtx.createGain(); hissGain.gain.value = 0.016;
+  hissHp.connect(hissLp); hissLp.connect(hissGain); hissGain.connect(audioCtx.destination);
+  const hiss = audioCtx.createBufferSource(); hiss.buffer = hissBuf; hiss.loop = true; hiss.connect(hissHp); hiss.start();
+  const humLp = audioCtx.createBiquadFilter(); humLp.type = "lowpass"; humLp.frequency.value = 180; humLp.connect(audioCtx.destination);
+  for (const [f, g] of [[60, 0.014], [120, 0.0045]]) {
+    const o = audioCtx.createOscillator(); o.frequency.value = f; const gn = audioCtx.createGain(); gn.gain.value = g; o.connect(gn); gn.connect(humLp); o.start();
+  }
+  super8 = { voiceIn: hp, hissGain };
+  return super8;
+}
+const unlock = () => { try { ensureAudio(); if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {}); } catch {} };
+for (const ev of ["pointerdown", "keydown", "touchstart"]) window.addEventListener(ev, unlock, { passive: true });
+
+const fx = initSuper8FX({ canvas: fxCanvas, idleVideo: idle, liveCanvas });
+if (fx) fxCanvas.hidden = false;
+
+// ------------------------------------------------------------------ fullscreen
+const isFs = () => !!(document.fullscreenElement || document.webkitFullscreenElement) || stage.classList.contains("fs-fallback");
+const syncFs = () => {
+  $("#fs-icon").innerHTML = isFs() ? '<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>' : '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>';
+};
+fsBtn.addEventListener("click", async () => {
+  if (isFs()) {
+    stage.classList.remove("fs-fallback");
+    try { if (document.fullscreenElement) await document.exitFullscreen(); else if (document.webkitFullscreenElement) document.webkitExitFullscreen(); } catch {}
+  } else {
+    try { if (stage.requestFullscreen) await stage.requestFullscreen(); else if (stage.webkitRequestFullscreen) stage.webkitRequestFullscreen(); else stage.classList.add("fs-fallback"); }
+    catch { stage.classList.add("fs-fallback"); }
+  }
+  syncFs();
+});
+document.addEventListener("fullscreenchange", syncFs);
+document.addEventListener("webkitfullscreenchange", syncFs);
+
+// idle loop from RAM so it never stalls
+fetch("./avatar.mp4").then((r) => r.blob()).then((b) => { idle.src = URL.createObjectURL(b); idle.play().catch(() => {}); }).catch(() => {});
+
+// ------------------------------------------------------------------ engines
+const cores = navigator.hardwareConcurrency || 4;
+const iso = self.crossOriginIsolated;
+const brainThreads = iso ? Math.max(2, Math.min(6, cores - 2)) : 1;
+const voiceThreads = iso && cores >= 6 ? 2 : 1;
+const brain = new Worker("./omni/brain.js?v=1", { type: "module" });
+const voice = new Worker("./omni/voice.js?v=1", { type: "module" });
+const link = new MessageChannel();
+brain.postMessage({ type: "voice-port", port: link.port1 }, [link.port1]);
+voice.postMessage({ type: "brain-port", port: link.port2 }, [link.port2]);
+
+let lipSess = null, boxData = null;
+const fail = (msg) => { setHud("JAM", "err"); T.errors.push(msg); console.error(msg); };
+brain.onerror = (e) => fail("brain: " + (e.message || e));
+voice.onerror = (e) => fail("voice: " + (e.message || e));
+
+const brainReady = new Promise((resolve) => {
+  brain.onmessage = (e) => {
+    const d = e.data;
+    if (d.type === "progress") setHud(`LOADING ${Math.min(99, Math.floor((d.got / d.total) * 100))}%`);
+    else if (d.type === "ready") { T.brain = d; resolve(); }
+    else if (d.type === "error") fail(d.message);
+    else if (d.type === "thinking-done" && d.id === turn.id) { T.heardMs = d.ms; }
+    else if (d.type === "answered" && d.id === turn.id) { T.sps = d.sps; }
+  };
+});
+const voiceReady = new Promise((resolve) => {
+  voice.onmessage = (e) => {
+    const d = e.data;
+    if (d.type === "ready") { T.voice = d; resolve(); }
+    else if (d.type === "error") fail(d.message);
+    else if (d.type === "pcm") onPcm(d);
+    else if (d.type === "end" && d.id === turn.id) { turn.streamEnded = true; pump(); }
+  };
+});
+brain.postMessage({ type: "init", threads: brainThreads });
+voice.postMessage({ type: "init", threads: voiceThreads });
+
+(async () => {
+  try {
+    const ort = window.ort;
+    ort.env.wasm.wasmPaths = new URL("./ort/", location.href).href;
+    ort.env.wasm.numThreads = 1;
+    const [onnx, boxes] = await Promise.all([fetch("./sophia_tiny.onnx").then((r) => r.arrayBuffer()), fetch("./sophia_boxes.json").then((r) => r.json())]);
+    boxData = boxes;
+    lipSess = await ort.InferenceSession.create(onnx, { executionProviders: ["wasm"] });
+    await Promise.all([brainReady, voiceReady]);
+    T.ready = true;
+    micBtn.disabled = camBtn.disabled = false;
+    setHud("STANDBY");
+  } catch (e) { fail(String(e.message || e)); }
+})();
+
+// ------------------------------------------------------------------ camera
+let camStream = null;
+const snapCanvas = document.createElement("canvas");
+snapCanvas.width = snapCanvas.height = 224;
+const snapCtx = snapCanvas.getContext("2d", { willReadFrequently: true });
+camBtn.addEventListener("click", async () => {
+  if (camStream) {
+    camStream.getTracks().forEach((t) => t.stop()); camStream = null;
+    camPreview.hidden = true; camBtn.classList.remove("on"); camBtn.setAttribute("aria-pressed", "false");
+    return;
+  }
+  try {
+    camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } } });
+    camPreview.srcObject = camStream; await camPreview.play();
+    camPreview.hidden = false; camBtn.classList.add("on"); camBtn.setAttribute("aria-pressed", "true");
+  } catch (e) { fail("camera: " + (e.message || e)); }
+});
+// CLIP input: shorter side to 224 (high-quality resample), centre crop, normalise, channel-major
+const MEAN = [0.48145466, 0.4578275, 0.40821073], STD = [0.26862954, 0.26130258, 0.27577711];
+function snapshot() {
+  const v = camPreview, w = v.videoWidth, h = v.videoHeight;
+  if (!w || !h) return null;
+  const s = Math.min(w, h);
+  snapCtx.imageSmoothingEnabled = true; snapCtx.imageSmoothingQuality = "high";
+  snapCtx.drawImage(v, (w - s) / 2, (h - s) / 2, s, s, 0, 0, 224, 224);
+  const px = snapCtx.getImageData(0, 0, 224, 224).data;
+  const out = new Float32Array(3 * 224 * 224);
+  for (let i = 0; i < 224 * 224; i++) for (let c = 0; c < 3; c++) out[c * 50176 + i] = (px[i * 4 + c] / 255 - MEAN[c]) / STD[c];
+  return out;
+}
+
+// ------------------------------------------------------------------ microphone + voice activity
+let micStream = null, micNode = null;
+const VAD = { state: "idle", floor: 0.01, hot: 0, silence: 0, pre: [], buf: [], len: 0, win: [], winLen: 0 };
+const WORKLET = `class Cap extends AudioWorkletProcessor{process(i){const c=i[0]&&i[0][0];if(c)this.port.postMessage(c.slice(0));return true}}registerProcessor("cap",Cap)`;
+micBtn.addEventListener("click", async () => {
+  ensureAudio();
+  if (audioCtx.state === "suspended") await audioCtx.resume();
+  if (micStream) {
+    micStream.getTracks().forEach((t) => t.stop()); micStream = null; micNode && micNode.disconnect(); micNode = null;
+    micBtn.classList.remove("on", "hot"); micBtn.setAttribute("aria-pressed", "false");
+    VAD.state = "idle"; if (!turn.active) setHud("STANDBY");
+    return;
+  }
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+    if (!audioCtx.__cap) { await audioCtx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" }))); audioCtx.__cap = true; }
+    const src = audioCtx.createMediaStreamSource(micStream);
+    micNode = new AudioWorkletNode(audioCtx, "cap");
+    micNode.port.onmessage = (e) => onMic(e.data);
+    src.connect(micNode);
+    const sink = audioCtx.createGain(); sink.gain.value = 0; micNode.connect(sink); sink.connect(audioCtx.destination);
+    micBtn.classList.add("on"); micBtn.setAttribute("aria-pressed", "true");
+    if (!turn.active) setHud("LISTENING");
+  } catch (e) { fail("microphone: " + (e.message || e)); }
+});
+
+function onMic(block) {
+  const sr = audioCtx.sampleRate, win = Math.round(sr * 0.02);
+  VAD.win.push(block); VAD.winLen += block.length;
+  if (VAD.winLen < win) return;
+  const frame = new Float32Array(VAD.winLen);
+  let o = 0; for (const b of VAD.win) { frame.set(b, o); o += b.length; }
+  VAD.win = []; VAD.winLen = 0;
+  let e = 0; for (let i = 0; i < frame.length; i++) e += frame[i] * frame[i];
+  const rms = Math.sqrt(e / frame.length);
+  const speaking = turn.playing;
+  const thr = speaking ? Math.max(0.05, VAD.floor * 8) : Math.max(0.012, VAD.floor * 3.5);
+  if (VAD.state === "idle") {
+    if (rms < thr) VAD.floor = Math.min(0.05, VAD.floor * 0.98 + rms * 0.02);
+    VAD.pre.push(frame); if (VAD.pre.length > 20) VAD.pre.shift();      // 400 ms pre-roll
+    VAD.hot = rms > thr ? VAD.hot + 1 : 0;
+    if (VAD.hot >= (speaking ? 12 : 4)) {                                 // 80 ms (240 ms over her own voice)
+      VAD.state = "speech"; VAD.buf = VAD.pre.slice(); VAD.len = VAD.buf.reduce((a, b) => a + b.length, 0); VAD.pre = []; VAD.silence = 0;
+      micBtn.classList.add("hot");
+      interrupt();                                                       // barge-in: she stops when you talk
+      if (camStream) { const img = snapshot(); if (img) brain.postMessage({ type: "image", image: img }, [img.buffer]); }
+      setHud("LISTENING", "on-air");
+    }
+  } else {
+    VAD.buf.push(frame); VAD.len += frame.length;
+    VAD.silence = rms < Math.max(0.012, VAD.floor * 3.5) ? VAD.silence + 20 : 0;
+    if (VAD.silence >= 700 || VAD.len > sr * 25) {
+      VAD.state = "idle"; micBtn.classList.remove("hot");
+      const all = new Float32Array(VAD.len); let p = 0; for (const b of VAD.buf) { all.set(b, p); p += b.length; }
+      VAD.buf = [];
+      const speech = all.subarray(0, Math.max(0, all.length - Math.round(sr * 0.5)));   // drop most of the trailing silence
+      if (speech.length > sr * 0.3) ask(resample(speech, sr, 16000));
+      else setHud(micStream ? "LISTENING" : "STANDBY");
+    }
+  }
+}
+
+function resample(src, from, to) {
+  if (from === to) return Float32Array.from(src);
+  const n = Math.max(1, Math.round((src.length * to) / from)), out = new Float32Array(n), r = from / to;
+  // light low-pass (box average over the ratio) then linear interpolation
+  for (let i = 0; i < n; i++) {
+    const c = i * r, a = Math.floor(c - r / 2), b = Math.ceil(c + r / 2);
+    let s = 0, k = 0; for (let j = Math.max(0, a); j <= Math.min(src.length - 1, b); j++) { s += src[j]; k++; }
+    out[i] = k ? s / k : 0;
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ one turn: ask, stream, play, lip-sync
+const turn = (T.turnRef = { id: 0, active: false, playing: false, streamEnded: false, segs: [], sources: [], pcm: new Float32Array(0), mel: null, melBusy: false, nextT: 0, t0: 0, pending: [], lead: 0.35, buffering: true });
+
+function interrupt() {
+  if (!turn.active) return;
+  brain.postMessage({ type: "stop", id: turn.id + 1 });
+  voice.postMessage({ type: "cancel", id: turn.id });
+  for (const s of turn.sources) { try { s.stop(); } catch {} }
+  finishTurn();
+}
+
+function ask(pcm16k) {
+  ensureAudio();
+  turn.id++;
+  Object.assign(turn, { active: true, playing: false, streamEnded: false, segs: [], sources: [], pcm: new Float32Array(0), mel: null, nextT: 0, t0: performance.now(), pending: [], lead: 0.35, buffering: true });
+  T.turns++; T.firstAudioMs = 0; T.underruns = 0; T.rebuffers = 0;
+  setHud("THINKING");
+  brain.postMessage({ type: "turn", id: turn.id, pcm: pcm16k, image: camStream ? undefined : null }, [pcm16k.buffer]);
+}
+
+// Chunks queue up and are scheduled back to back. If generation falls behind, playback pauses once
+// and resumes with a bigger cushion (like a video player rebuffering) instead of stuttering.
+function onPcm({ id, pcm }) {
+  if (id !== turn.id || !turn.active) return;
+  T.chunks++;
+  turn.pending.push(pcm);
+  const all = new Float32Array(turn.pcm.length + pcm.length); all.set(turn.pcm); all.set(pcm, turn.pcm.length); turn.pcm = all;
+  refreshMel();
+  pump();
+}
+
+function pump() {
+  if (!turn.active || !turn.pending.length) return;
+  const s8 = ensureAudio(), now = audioCtx.currentTime;
+  const queued = turn.pending.reduce((a, p) => a + p.length, 0) / 24000;
+  if (turn.playing && !turn.buffering && turn.nextT < now + 0.03) {           // ran dry: rebuffer
+    turn.buffering = true; turn.lead = Math.min(4, turn.lead * 2 + 0.5); T.rebuffers++;
+  }
+  if (turn.buffering) {
+    if (queued < turn.lead && !turn.streamEnded) return;
+    turn.buffering = false;
+    turn.nextT = Math.max(turn.nextT, now + 0.08);
+  }
+  if (!turn.playing) {
+    turn.playing = true;
+    T.firstAudioMs = Math.round(performance.now() - turn.t0);
+    liveCtx.drawImage(idle, 0, 0, 512, 512);
+    if (!fx) liveCanvas.hidden = false; else fx.setSpeakTarget(1);
+    s8.hissGain.gain.setTargetAtTime(0.024, now, 0.08);
+    setHud("ROLLING", "on-air");
+    requestAnimationFrame(lipStep);
+  }
+  let off = turn.segs.length ? turn.segs[turn.segs.length - 1].off + turn.segs[turn.segs.length - 1].n : 0;
+  for (const pcm of turn.pending) {
+    const buf = audioCtx.createBuffer(1, pcm.length, 24000);
+    buf.copyToChannel(pcm, 0);
+    const src = audioCtx.createBufferSource();
+    src.buffer = buf; src.connect(s8.voiceIn); src.start(turn.nextT);
+    turn.sources.push(src);
+    turn.segs.push({ t: turn.nextT, off, n: pcm.length });
+    off += pcm.length;
+    turn.nextT += pcm.length / 24000;
+  }
+  turn.pending = [];
+}
+setInterval(() => { if (turn.active && turn.buffering && turn.pending.length) pump(); }, 100);
+
+async function refreshMel() {
+  if (turn.melBusy) { turn.melDirty = true; return; }
+  turn.melBusy = true;
+  do {
+    turn.melDirty = false;
+    const id = turn.id, pcm = turn.pcm;
+    const mel = await melspectrogram(resample(pcm, 24000, 16000));
+    if (id === turn.id) turn.mel = mel;
+  } while (turn.melDirty);
+  turn.melBusy = false;
+}
+
+function finishTurn() {
+  turn.active = false; turn.playing = false;
+  if (fx) fx.setSpeakTarget(0); else liveCanvas.hidden = true;
+  if (super8) super8.hissGain.gain.setTargetAtTime(0.016, audioCtx.currentTime, 0.2);
+  setHud(micStream ? "LISTENING" : "STANDBY");
+}
+
+// lip sync, same model and compositing as the main page, driven by the playback clock
+const crop = Object.assign(document.createElement("canvas"), { width: 96, height: 96 });
+const cropCtx = crop.getContext("2d", { willReadFrequently: true });
+const pred = Object.assign(document.createElement("canvas"), { width: 96, height: 96 });
+const predCtx = pred.getContext("2d"), predImg = predCtx.createImageData(96, 96);
+const FACE_ALPHA = (() => {
+  const a = new Uint8Array(96 * 96), cx = 47.5, cy = 49.0, rx = 43.5, ry = 43.5;
+  for (let y = 0; y < 96; y++) { const dy = Math.abs((y - cy) / ry), dy4 = dy ** 4;
+    for (let x = 0; x < 96; x++) { const dx = Math.abs((x - cx) / rx), r = Math.pow(dx ** 4 + dy4, 0.25);
+      const al = r <= 0.86 ? 1 : r >= 1 ? 0 : (1 - r) / 0.14; a[y * 96 + x] = Math.round(al * al * (3 - 2 * al) * 255); } }
+  return a;
+})();
+const melChunk = new Float32Array(80 * 16), faceBuf = new Float32Array(6 * 96 * 96);
+let lipBusy = false;
+
+function playbackSample(now) {
+  for (const s of turn.segs) if (now >= s.t && now < s.t + s.n / 24000) return s.off + (now - s.t) * 24000;
+  return -1;
+}
+
+async function lipStep() {
+  if (!turn.active) return;
+  const now = audioCtx.currentTime;
+  if (turn.streamEnded && !turn.pending.length && turn.segs.length && now >= turn.nextT) { finishTurn(); return; }
+  if (!lipBusy && turn.mel && boxData) {
+    const pos = playbackSample(now);
+    if (pos >= 0) {
+      lipBusy = true;
+      try {
+        const fps = boxData.fps || 24, boxes = boxData.boxes;
+        const box = boxes[Math.floor((idle.currentTime || 0) * fps) % boxes.length];
+        liveCtx.drawImage(idle, 0, 0, 512, 512);
+        const start = Math.min(Math.floor((pos / 24000) * 80), turn.mel.frames - 16);
+        if (box && start >= 0) {
+          const [x1, y1, x2, y2] = box, bw = x2 - x1, bh = y2 - y1;
+          cropCtx.drawImage(liveCanvas, x1, y1, bw, bh, 0, 0, 96, 96);
+          const rgba = cropCtx.getImageData(0, 0, 96, 96).data, HW = 9216;
+          for (let p = 0; p < HW; p++) {
+            const r = rgba[p * 4] / 255, g = rgba[p * 4 + 1] / 255, b = rgba[p * 4 + 2] / 255, m = p >= 48 * 96;
+            faceBuf[p] = m ? 0 : b; faceBuf[HW + p] = m ? 0 : g; faceBuf[2 * HW + p] = m ? 0 : r;
+            faceBuf[3 * HW + p] = b; faceBuf[4 * HW + p] = g; faceBuf[5 * HW + p] = r;
+          }
+          writeMelChunk(turn.mel, start, melChunk, 0);
+          const ort = window.ort;
+          const out = await lipSess.run({ mel: new ort.Tensor("float32", melChunk, [1, 1, 80, 16]), face: new ort.Tensor("float32", faceBuf, [1, 6, 96, 96]) });
+          const P = out.prediction.data, d = predImg.data;
+          for (let p = 0, j = 0; p < HW; p++, j += 4) {
+            d[j] = Math.max(0, Math.min(255, Math.round(P[2 * HW + p] * 255)));
+            d[j + 1] = Math.max(0, Math.min(255, Math.round(P[HW + p] * 255)));
+            d[j + 2] = Math.max(0, Math.min(255, Math.round(P[p] * 255)));
+            d[j + 3] = FACE_ALPHA[p];
+          }
+          predCtx.putImageData(predImg, 0, 0);
+          liveCtx.drawImage(pred, 0, 0, 96, 96, x1, y1, bw, bh);
+          T.lipFrames++;
+        }
+      } catch (e) { T.errors.push("lip: " + e.message); }
+      finally { lipBusy = false; }
+    }
+  }
+  requestAnimationFrame(lipStep);
+}
+</script>
+</body>
+</html>
