@@ -25,20 +25,24 @@
     const url = new URL(fileName(), new URL(base, self.location.href)).href;
     const r = await fetch(url);
     if (!r.ok) throw new Error(`runtime fetch failed: HTTP ${r.status}`);
+    // Content-Length is only an estimate for progress: servers such as GitHub Pages send the file
+    // compressed, so the stream delivers more bytes than the header says.
     const total = Number(r.headers.get("content-length")) || 0;
-    if (!r.body || !total || !onProgress) return WebAssembly.compile(await r.arrayBuffer());
-    const buf = new Uint8Array(total);
+    if (!r.body || !onProgress) return WebAssembly.compile(await r.arrayBuffer());
+    const chunks = [];
     const reader = r.body.getReader();
     let at = 0;
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      if (at + value.length > total) throw new Error("runtime larger than Content-Length");
-      buf.set(value, at);
+      chunks.push(value);
       at += value.length;
-      onProgress(at / total);
+      if (total) onProgress(Math.min(0.99, at / Math.max(total, 40e6))); // ~40 MB uncompressed
     }
-    return WebAssembly.compile(at === total ? buf : buf.subarray(0, at));
+    const buf = new Uint8Array(at);
+    let off = 0;
+    for (const c of chunks) { buf.set(c, off); off += c.length; }
+    return WebAssembly.compile(buf);
   };
 
   /** Instantiate the runtime from a compiled module (as posted by the page), or fetch it. */
