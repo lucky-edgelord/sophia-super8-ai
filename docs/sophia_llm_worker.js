@@ -1,4 +1,5 @@
 // Standalone Supra 2.5 65M WASM worker for Sophia Solo (Web + WebXDC).
+// The llm.asm engine builds and the model come from custom sections of sophia_rt.wasm (one file).
 // Implements strict 2-exchange sliding window with NO summarization.
 importScripts('pretok.js', 'chatfmt.js', 'sophia_router.js?v=9');
 
@@ -16,17 +17,16 @@ let tickRes = null;
 mc.port1.onmessage = () => { const r = tickRes; tickRes = null; r && r(); };
 const tick = () => new Promise(r => { tickRes = r; mc.port2.postMessage(0); });
 
-async function compileUrl(u) {
-  try { return await WebAssembly.compileStreaming(fetch(u)); }
-  catch {
-    const r = await fetch(u);
-    if (!r.ok) throw Error('missing ' + u);
-    return WebAssembly.compile(await r.arrayBuffer());
-  }
+let rtModule = null; // compiled sophia_rt.wasm, posted by the page
+function section(name) {
+  const s = WebAssembly.Module.customSections(rtModule, 'sophia.llm.' + name);
+  if (!s.length) throw Error('sophia_rt.wasm has no section sophia.llm.' + name);
+  return s[0];
 }
 async function compileBest(base) {
-  try { const m = await compileUrl(base + '_rs.wasm'); simd = 'relaxed-simd'; return m; }
-  catch { simd = 'simd128'; return compileUrl(base + '.wasm'); }
+  // base: 'engine' or 'engine_mt'; the relaxed-SIMD build fails to compile where unsupported
+  try { const m = await WebAssembly.compile(section(base + '_rs')); simd = 'relaxed-simd'; return m; }
+  catch { simd = 'simd128'; return WebAssembly.compile(section(base)); }
 }
 function sharedMemory(bytes) {
   const need = Math.ceil((bytes + (640 << 20)) / 65536);
@@ -42,7 +42,7 @@ async function instantiate(wantThreads, bytes) {
   if (wantThreads > 1 && self.crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined') {
     try {
       mem = sharedMemory(bytes);
-      const module = await compileBest('inference_mt');
+      const module = await compileBest('engine_mt');
       w = (await WebAssembly.instantiate(module, { env: { memory: mem } })).exports;
       const STACK = 1 << 18;
       await Promise.all(Array.from({ length: wantThreads - 1 }, () => new Promise((res, rej) => {
@@ -58,32 +58,21 @@ async function instantiate(wantThreads, bytes) {
       return;
     } catch {}
   }
-  w = (await WebAssembly.instantiate(await compileBest('inference'), {})).exports;
+  w = (await WebAssembly.instantiate(await compileBest('engine'), {})).exports;
   mem = w.memory;
   threads = 1;
 }
 
-async function load(ctx, wantThreads, url, bytes) {
+async function load(ctx, wantThreads, module) {
   const t0 = performance.now();
+  rtModule = module;
+  let model = section('model');
+  const bytes = model.byteLength;
   await instantiate(wantThreads, bytes);
   const mp = w.alloc(bytes);
   if (!mp) throw Error('out of WASM memory');
-
-  const resp = await fetch(url);
-  if (!resp.ok) throw Error(`model fetch failed: HTTP ${resp.status}`);
-  const reader = resp.body.getReader();
-  let at = 0, last = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    new Uint8Array(mem.buffer, mp + at, value.length).set(value);
-    at += value.length;
-    if (at - last > 4e6) {
-      last = at;
-      post('progress', { loaded: at, total: bytes });
-    }
-  }
-  if (at !== bytes) throw Error(`model truncated (${at} / ${bytes})`);
+  new Uint8Array(mem.buffer, mp, bytes).set(new Uint8Array(model));
+  model = null; // drop the section copy; the engine has its own
   const rc = w.init(mp, ctx);
   if (rc !== 0) throw Error('init failed rc=' + rc);
   tbuf = w.alloc(TXT_MAX);
@@ -177,7 +166,7 @@ onmessage = ({ data }) => {
   if (data.type === 'clear') { if (typeof resetSophiaRouter === 'function') resetSophiaRouter(); return; }
   queue = queue.then(async () => {
     try {
-      if (data.type === 'load') await load(data.ctx || 512, data.threads || 1, data.url, data.bytes);
+      if (data.type === 'load') await load(data.ctx || 512, data.threads || 1, data.module);
       else if (data.type === 'chatWindow' || data.type === 'chat') await chatWindow(data);
     } catch (e) {
       post('error', { text: String(e && e.message || e) });
