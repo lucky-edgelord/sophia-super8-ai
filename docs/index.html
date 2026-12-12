@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SOPHIA // Super 8 Talker</title>
+<script src="./rt_loader.js?v=2"></script>
 <!-- GitHub Pages can't send COOP/COEP headers, so this service worker adds them. That makes the page
      cross-origin isolated, which unlocks SharedArrayBuffer and multithreaded WASM for the LLM, TTS and
      lip sync. First visit reloads once. Does nothing where service workers are unavailable (e.g. WebXDC). -->
@@ -453,7 +454,6 @@ const llmChip = $("#llm-chip");
 const ttsChip = $("#tts-chip");
 const lipChip = $("#lip-chip");
 
-const MODEL_BYTES = 30525504;
 const SYSTEM_PROMPT = ""; // Stateless single-turn ChatML
 
 let mode = "chat";
@@ -598,7 +598,7 @@ const predCtx = predCanvas.getContext("2d");
 const predImgData = predCtx.createImageData(96, 96);
 
 // Off-main-thread Pocket TTS worker (keeps WebGL2 + idle video smooth during synthesis)
-const ttsWorker = new Worker("./tts_worker.js?v=2");
+const ttsWorker = new Worker("./tts_worker.js?v=3");
 let ttsReqId = 1;
 const ttsPending = new Map();
 ttsWorker.onmessage = ({ data }) => {
@@ -622,7 +622,7 @@ function ttsCall(type, payload = {}) {
 }
 
 // Lip-sync worker: a second instance of the same sophia_rt.wasm (mel spectrogram + SophiaTinyNet)
-const lipWorker = new Worker("./lip_worker.js?v=2");
+const lipWorker = new Worker("./lip_worker.js?v=3");
 let lipReqId = 1;
 const lipPending = new Map();
 lipWorker.onmessage = ({ data }) => {
@@ -969,20 +969,22 @@ fetch("./avatar.mp4")
 // Boot all 3 offline models
 (async () => {
   try {
+    // 0. One file, sophia_rt(_rs).wasm: Rust TTS + lip sync, with the llm.asm engine and the chat
+    //    model as custom sections. Downloaded and compiled once, then the module goes to each worker.
+    const rtModule = await self.fetchSophiaRuntime("./", (f) => {
+      llmChip.textContent = `Sophia runtime: ${Math.min(99, Math.round(f * 100))}%`;
+    });
 
-    // 1. Load Supra 2.5 65M Q4_K_M via llm.asm (inference.wasm in Web Worker, zero memory)
+    // 1. Supra 2.5 25M chat model on llm.asm (engine + model from the runtime file, own worker)
     const llmReady = new Promise((resolve, reject) => {
       const wantThreads = self.crossOriginIsolated
         ? Math.max(1, Math.min(4, navigator.hardwareConcurrency || 2))
         : 1;
-      llmWorker = new Worker("./sophia_llm_worker.js?v=9");
+      llmWorker = new Worker("./sophia_llm_worker.js?v=10");
       llmWorker.onerror = (e) => reject(new Error(e.message || "LLM worker error"));
       llmWorker.onmessage = (e) => {
         const d = e.data || {};
-        if (d.type === "progress") {
-          const pct = Math.min(99, Math.round((d.loaded / (d.total || MODEL_BYTES)) * 100));
-          llmChip.textContent = `Sophia-25M NPC: ${pct}%`;
-        } else if (d.type === "ready") {
+        if (d.type === "ready") {
           llmChip.textContent = `Sophia-25M NPC: ready (${d.threads}T)`;
           llmChip.classList.add("ok");
           resolve();
@@ -1005,8 +1007,7 @@ fetch("./avatar.mp4")
         type: "load",
         ctx: 512,
         threads: wantThreads,
-        url: new URL("./models/sophia-supra2-25m-q6_k.asmbin", window.location.href).href,
-        bytes: MODEL_BYTES,
+        module: rtModule,
       });
     });
 
@@ -1014,7 +1015,7 @@ fetch("./avatar.mp4")
     const lipReady = (async () => {
       const [boxes, info] = await Promise.all([
         fetch("./sophia_boxes.json").then((r) => r.json()),
-        lipCall("load"),
+        lipCall("load", { module: rtModule }),
       ]);
       boxData = boxes;
       lipChip.textContent = `Lip: Rust${info.relaxed ? " (relaxed SIMD)" : ""}`;
@@ -1023,7 +1024,7 @@ fetch("./avatar.mp4")
 
     // 3. Load Pocket TTS 2M (Rust runtime, sophia_rt.wasm) off-main-thread
     const ttsReady = (async () => {
-      await ttsCall("load", { wasmUrl: "./sophia_rt.wasm" });
+      await ttsCall("load", { module: rtModule });
       ttsChip.textContent = "Pocket TTS 2M: ready";
       ttsChip.classList.add("ok");
     })();

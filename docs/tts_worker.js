@@ -3,7 +3,7 @@
  * .wasm (weights embedded), so there is no ONNX Runtime and nothing else to fetch.
  *
  * Messages (unchanged from the ONNX worker):
- *   { type: "load" }               -> { ok }
+ *   { type: "load", module? }      -> { ok }   module: compiled sophia_rt WebAssembly.Module
  *   { type: "synthesize", text }    -> { ok, pcm24k: Float32Array, sampleRate, steps, ms }
  */
 
@@ -13,8 +13,8 @@ let rt = null;
 const enc = new TextEncoder();
 const TEXT_CAP = 4096;
 
-async function loadRuntime() {
-  rt = await self.loadSophiaRuntime("./");
+async function loadRuntime(module) {
+  rt = await self.loadSophiaRuntime(module || "./");
   if (rt.tts_init() !== 0) throw new Error("tts_init failed");
   rt.tts_seed((Math.random() * 2 ** 32) >>> 0, (Math.random() * 2 ** 32) >>> 0);
 }
@@ -48,7 +48,7 @@ self.onmessage = async ({ data }) => {
   const { id, type } = data;
   try {
     if (type === "load") {
-      await loadRuntime();
+      await loadRuntime(data.module);
       self.postMessage({ id, ok: true });
     } else if (type === "synthesize") {
       const res = synthesize(data.text);

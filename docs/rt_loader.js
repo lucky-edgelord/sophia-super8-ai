@@ -1,6 +1,7 @@
-/* Loads sophia_rt (Sophia's Rust/WASM runtime) inside a worker.
- * Picks the relaxed-SIMD build (fused multiply-add, ~1.5x faster) when the browser can validate
- * a relaxed-SIMD instruction, otherwise the plain SIMD128 build. Only one file is downloaded. */
+/* Loads sophia_rt, Sophia's single runtime file: Rust TTS + lip sync, plus the llm.asm engine and the
+ * chat model carried as custom sections. Picks the relaxed-SIMD build (fused multiply-add, ~1.5x
+ * faster) when the browser can validate a relaxed-SIMD instruction, otherwise the SIMD128 build.
+ * Only one file is downloaded. Usable from the page and from workers. */
 (() => {
   // (module (func (result v128) v128.const 0 v128.const 0 v128.const 0 f32x4.relaxed_madd))
   const zeros = new Array(16).fill(0);
@@ -16,16 +17,33 @@
   try { relaxed = WebAssembly.validate(probe); } catch { relaxed = false; }
   self.SOPHIA_RT_RELAXED = relaxed;
 
-  self.loadSophiaRuntime = async (base = "./") => {
-    const url = new URL(relaxed ? "sophia_rt_rs.wasm" : "sophia_rt.wasm", new URL(base, self.location.href)).href;
-    let instance;
-    try {
-      ({ instance } = await WebAssembly.instantiateStreaming(fetch(url), {}));
-    } catch {
-      const r = await fetch(url);
-      if (!r.ok) throw new Error(`runtime fetch failed: HTTP ${r.status}`);
-      ({ instance } = await WebAssembly.instantiate(await r.arrayBuffer(), {}));
+  const fileName = () => (relaxed ? "sophia_rt_rs.wasm" : "sophia_rt.wasm");
+
+  /** Download + compile the runtime once (main thread), reporting progress as a 0..1 fraction.
+   *  The compiled WebAssembly.Module is then posted to every worker. */
+  self.fetchSophiaRuntime = async (base = "./", onProgress) => {
+    const url = new URL(fileName(), new URL(base, self.location.href)).href;
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`runtime fetch failed: HTTP ${r.status}`);
+    const total = Number(r.headers.get("content-length")) || 0;
+    if (!r.body || !total || !onProgress) return WebAssembly.compile(await r.arrayBuffer());
+    const buf = new Uint8Array(total);
+    const reader = r.body.getReader();
+    let at = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (at + value.length > total) throw new Error("runtime larger than Content-Length");
+      buf.set(value, at);
+      at += value.length;
+      onProgress(at / total);
     }
-    return instance.exports;
+    return WebAssembly.compile(at === total ? buf : buf.subarray(0, at));
+  };
+
+  /** Instantiate the runtime from a compiled module (as posted by the page), or fetch it. */
+  self.loadSophiaRuntime = async (moduleOrBase = "./") => {
+    const module = moduleOrBase instanceof WebAssembly.Module ? moduleOrBase : await self.fetchSophiaRuntime(moduleOrBase);
+    return (await WebAssembly.instantiate(module, {})).exports;
   };
 })();

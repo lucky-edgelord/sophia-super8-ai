@@ -2,7 +2,7 @@
  * so mouth frames never wait behind speech synthesis and the main thread stays free for video).
  *
  * Messages:
- *   { type: "load" }                     -> { ok, relaxed }
+ *   { type: "load", module? }            -> { ok, relaxed }   module: compiled sophia_rt WebAssembly.Module
  *   { type: "audio", pcm, fps }          -> { ok, frames, ms }   pcm: Float32Array @ 24 kHz (one sentence)
  *   { type: "frame", idx, rgba }         -> { ok, rgba, ms }     rgba: 96x96 face crop in, mouth (with alpha) out
  */
@@ -15,7 +15,7 @@ self.onmessage = async ({ data }) => {
   const { id, type } = data;
   try {
     if (type === "load") {
-      rt = await self.loadSophiaRuntime("./");
+      rt = await self.loadSophiaRuntime(data.module || "./");
       rt.lip_init();
       self.postMessage({ id, ok: true, relaxed: self.SOPHIA_RT_RELAXED });
     } else if (type === "audio") {
