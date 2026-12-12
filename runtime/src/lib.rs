@@ -8,6 +8,7 @@
 //!   tts_audio_ptr()/tts_audio_len() -> f32 samples @ 24 kHz produced by the last step (1920)
 //!   tts_seed(lo, hi)                   seeds the sampling noise
 
+pub mod lip;
 pub mod nn;
 pub mod tok;
 pub mod tts;
@@ -18,6 +19,7 @@ const TEXT_CAP: usize = 4096;
 
 struct Global {
     tts: Option<tts::Tts>,
+    lip: Option<lip::Lip>,
     text: [u8; TEXT_CAP],
     noise: [f32; 32],
 }
@@ -25,7 +27,7 @@ struct Global {
 struct G(UnsafeCell<Global>);
 // WebAssembly instances here are single-threaded; each worker gets its own instance.
 unsafe impl Sync for G {}
-static GLOBAL: G = G(UnsafeCell::new(Global { tts: None, text: [0; TEXT_CAP], noise: [0.0; 32] }));
+static GLOBAL: G = G(UnsafeCell::new(Global { tts: None, lip: None, text: [0; TEXT_CAP], noise: [0.0; 32] }));
 
 #[allow(clippy::mut_from_ref)]
 fn g() -> &'static mut Global {
@@ -97,4 +99,50 @@ pub extern "C" fn tts_use_fixed_noise(on: i32) {
     if let Some(t) = g().tts.as_mut() {
         t.noise_override = if on != 0 { Some(n.to_vec()) } else { None };
     }
+}
+
+// ---------------------------------------------------------------- lip sync
+//   lip_init()                      -> 0
+//   lip_pcm_ptr(n)                  -> *mut f32: write n samples of 24 kHz sentence audio here
+//   lip_set_audio(n, fps)           -> number of video frames for that audio
+//   lip_face_ptr()                  -> *mut u8: 96x96 RGBA face crop for the next frame
+//   lip_run(frame)                     predicts the mouth; result at lip_out_ptr() (96x96 RGBA, feathered alpha)
+
+#[no_mangle]
+pub extern "C" fn lip_init() -> i32 {
+    if g().lip.is_none() {
+        g().lip = Some(lip::Lip::new());
+    }
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn lip_pcm_ptr(n: usize) -> *mut f32 {
+    let l = g().lip.as_mut().expect("lip_init");
+    l.pcm.resize(n, 0.0);
+    l.pcm.as_mut_ptr()
+}
+
+#[no_mangle]
+pub extern "C" fn lip_set_audio(n: usize, fps: f64) -> i32 {
+    let l = g().lip.as_mut().expect("lip_init");
+    let pcm = core::mem::take(&mut l.pcm);
+    let r = l.set_audio(&pcm[..n.min(pcm.len())], fps) as i32;
+    l.pcm = pcm;
+    r
+}
+
+#[no_mangle]
+pub extern "C" fn lip_face_ptr() -> *mut u8 {
+    g().lip.as_mut().expect("lip_init").face_rgba.as_mut_ptr()
+}
+
+#[no_mangle]
+pub extern "C" fn lip_run(frame: usize) {
+    g().lip.as_mut().expect("lip_init").run(frame);
+}
+
+#[no_mangle]
+pub extern "C" fn lip_out_ptr() -> *const u8 {
+    g().lip.as_ref().expect("lip_init").out_rgba.as_ptr()
 }

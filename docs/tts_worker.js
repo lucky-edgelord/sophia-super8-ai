@@ -1,26 +1,20 @@
-/* Off-main-thread TTS worker: Pocket TTS 2M (Vera voice) on sophia_rt.wasm, Sophia's single Rust
- * runtime. Tokenizer, text embedding, flow LM, flow head and the Mimi decoder are all inside the
+/* Off-main-thread TTS worker: Pocket TTS 2M (Vera voice) on sophia_rt.wasm (or sophia_rt_rs.wasm with
+ * relaxed SIMD, picked by rt_loader.js), Sophia's single Rust runtime. Tokenizer, text embedding, flow LM, flow head and the Mimi decoder are all inside the
  * .wasm (weights embedded), so there is no ONNX Runtime and nothing else to fetch.
  *
  * Messages (unchanged from the ONNX worker):
- *   { type: "load", wasmUrl? }      -> { ok }
+ *   { type: "load" }               -> { ok }
  *   { type: "synthesize", text }    -> { ok, pcm24k: Float32Array, sampleRate, steps, ms }
  */
+
+importScripts("./rt_loader.js");
 
 let rt = null;
 const enc = new TextEncoder();
 const TEXT_CAP = 4096;
 
-async function loadRuntime(url) {
-  let instance;
-  try {
-    ({ instance } = await WebAssembly.instantiateStreaming(fetch(url), {}));
-  } catch {
-    const r = await fetch(url);
-    if (!r.ok) throw new Error(`runtime fetch failed: HTTP ${r.status}`);
-    ({ instance } = await WebAssembly.instantiate(await r.arrayBuffer(), {}));
-  }
-  rt = instance.exports;
+async function loadRuntime() {
+  rt = await self.loadSophiaRuntime("./");
   if (rt.tts_init() !== 0) throw new Error("tts_init failed");
   rt.tts_seed((Math.random() * 2 ** 32) >>> 0, (Math.random() * 2 ** 32) >>> 0);
 }
@@ -28,7 +22,8 @@ async function loadRuntime(url) {
 function synthesize(text) {
   const t0 = performance.now();
   const bytes = enc.encode(text).subarray(0, TEXT_CAP);
-  new Uint8Array(rt.memory.buffer, rt.tts_text_ptr(), bytes.length).set(bytes);
+  const tp = rt.tts_text_ptr();
+  new Uint8Array(rt.memory.buffer, tp, bytes.length).set(bytes);
   if (rt.tts_begin(bytes.length) <= 0) throw new Error("No speakable tokens");
 
   // One 80 ms frame (1920 samples) per step; copy each out before the next step reuses the buffer.
@@ -53,7 +48,7 @@ self.onmessage = async ({ data }) => {
   const { id, type } = data;
   try {
     if (type === "load") {
-      await loadRuntime(data.wasmUrl || "./sophia_rt.wasm");
+      await loadRuntime();
       self.postMessage({ id, ok: true });
     } else if (type === "synthesize") {
       const res = synthesize(data.text);
