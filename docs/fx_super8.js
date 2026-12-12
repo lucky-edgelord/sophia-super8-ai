@@ -1,7 +1,11 @@
 /* Headless fixed-preset WebGL2 FX post-processor for Sophia Solo (Super 8 Talker).
- * Pipeline: 500ms idle<->speech crossfade -> 3D LUT (Kodak 2383) -> Instagram (Inkwell B&W)
+ * Pipeline: 500ms idle<->speech crossfade -> [2x super-resolution, Sophia student, optional]
+ *           -> 3D LUT (Kodak 2383) -> Instagram (Inkwell B&W)
  *           -> Super 8 (grain, halation, scratches, dust, weave, grade) -> RGB Shift + Barrel Blur.
+ * With SR on, the film passes run at 1024x1024; grain size and halation radius stay tied to the
+ * 512 "look" resolution so the film style is unchanged, just sharper.
  */
+import { createStudentSR } from "./sr_student.js?v=1";
 
 const VERT_SRC = `#version 300 es
 in vec2 a_pos;
@@ -115,6 +119,7 @@ const INSTAGRAM_FRAG = GLSL_COMMON + `
 
 const SUPER8_FRAG = GLSL_COMMON + `
   uniform float u_grain, u_halation, u_scratches, u_dust, u_artifactBlur, u_weave, u_grade;
+  uniform float u_fragScale; // look-res / render-res (1.0 without SR)
 
   float s8Noise(vec2 p) {
     vec2 i = floor(p);
@@ -192,8 +197,9 @@ const SUPER8_FRAG = GLSL_COMMON + `
     if (u_grain > 0.001) {
       float lum = luma(col);
       float grainMask = mix(0.35, 1.0, clamp(4.0 * lum * (1.0 - lum), 0.0, 1.0));
-      vec2 pCoarse = gl_FragCoord.xy / 2.2;
-      vec2 pFine = gl_FragCoord.xy / 1.25;
+      vec2 fc = floor(gl_FragCoord.xy * u_fragScale) + 0.5;
+      vec2 pCoarse = fc / 2.2;
+      vec2 pFine = fc / 1.25;
       float gCoarse = (s8Noise(pCoarse + vec2(fpsT * 11.3, fpsT * 7.1)) - 0.5);
       float gFine = (hash21(floor(pFine) + fpsT * 17.9) - 0.5);
       float gL = (gCoarse * 0.62 + gFine * 0.38) * 0.32 * u_grain * grainMask;
@@ -400,6 +406,7 @@ export function initSuper8FX({ canvas, idleVideo, liveCanvas }) {
     return { fbo, tex };
   };
 
+  // Source (video / lip-sync canvas) resolution, and the "look" resolution the film passes are tuned for.
   const W = 512, H = 512;
   canvas.width = W;
   canvas.height = H;
@@ -407,6 +414,28 @@ export function initSuper8FX({ canvas, idleVideo, liveCanvas }) {
   const blendTex = makeTex(W, H);
   const ping = makeFbo(W, H);
   const pong = makeFbo(W, H);
+
+  // Optional 2x super-resolution stage (enabled later via enableSR once its weights are loaded).
+  let sr = null;          // { run(tex) -> tex, width, height }
+  let outW = W, outH = H; // film-pass render size
+  let hiPing = null, hiPong = null;
+  const enableSR = (weights) => {
+    try {
+      const s = createStudentSR(gl, weights, W, H);
+      if (!s) return false;
+      sr = s;
+      outW = s.width; outH = s.height;
+      hiPing = makeFbo(outW, outH);
+      hiPong = makeFbo(outW, outH);
+      canvas.width = outW; canvas.height = outH;
+      return true;
+    } catch (e) {
+      console.warn("SR disabled:", e);
+      sr = null; outW = W; outH = H; canvas.width = W; canvas.height = H;
+      return false;
+    }
+  };
+  const disableSR = () => { sr = null; outW = W; outH = H; canvas.width = W; canvas.height = H; };
 
   // Upload Kodak 2383 3D LUT
   const lut = buildKodak2383Lut(33);
@@ -495,6 +524,14 @@ export function initSuper8FX({ canvas, idleVideo, liveCanvas }) {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
     }
 
+    // 2x super-resolution before the film passes
+    if (sr) {
+      readTex = sr.run(readTex);
+      writeFbo = hiPing; otherFbo = hiPong;
+      gl.bindVertexArray(vao);
+    }
+    gl.viewport(0, 0, outW, outH);
+
     for (let i = 0; i < passes.length; i++) {
       const pass = passes[i];
       const isLast = i === passes.length - 1;
@@ -504,8 +541,11 @@ export function initSuper8FX({ canvas, idleVideo, liveCanvas }) {
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, readTex);
       gl.uniform1i(gl.getUniformLocation(pass.prog, "u_tex"), 0);
+      // Halation/blur offsets are in look-resolution pixels (512), not render pixels.
       gl.uniform2f(gl.getUniformLocation(pass.prog, "u_res"), W, H);
       gl.uniform1f(gl.getUniformLocation(pass.prog, "u_time"), t);
+      const fs = gl.getUniformLocation(pass.prog, "u_fragScale");
+      if (fs) gl.uniform1f(fs, W / outW);
 
       if (pass.usesLut) {
         gl.activeTexture(gl.TEXTURE1);
@@ -531,5 +571,5 @@ export function initSuper8FX({ canvas, idleVideo, liveCanvas }) {
   };
 
   requestAnimationFrame(render);
-  return { setSpeakTarget };
+  return { setSpeakTarget, enableSR, disableSR, get srActive() { return !!sr; } };
 }

@@ -388,6 +388,7 @@ main{
       <span class="chip" id="llm-chip">Sophia-25M NPC: …</span>
       <span class="chip" id="tts-chip">TTS: …</span>
       <span class="chip" id="lip-chip">Lip: …</span>
+      <span class="chip" id="sr-chip">SR: …</span>
     </div>
   </header>
 
@@ -432,7 +433,7 @@ main{
 
 <script type="module">
 import { melspectrogram, melChunkStarts, writeMelChunk } from "./mel.js?v=2";
-import { initSuper8FX } from "./fx_super8.js?v=3";
+import { initSuper8FX } from "./fx_super8.js?v=4";
 
 const $ = (s) => document.querySelector(s);
 const idle = $("#idle");
@@ -585,6 +586,39 @@ for (const ev of ["pointerdown", "keydown", "touchstart"]) {
 
 // Initialize baked-in WebGL2 Super 8 FX + 500ms idle<->speech blend
 const fx = initSuper8FX({ canvas: fxCanvas, idleVideo: idle, liveCanvas });
+
+// 2x super-resolution before the Super 8 passes: a Sophia-specific student distilled from
+// dlss5-distill, run as WebGL2 shaders (FP16 activations) inside the FX context. ?sr=0 turns it off.
+const srChip = $("#sr-chip");
+if (!fx || new URLSearchParams(location.search).get("sr") === "0") {
+  srChip.textContent = "SR: off";
+} else {
+  fetch("./models/sophia_sr_weights.json")
+    .then((r) => r.json())
+    .then((w) => {
+      const ok = fx.enableSR(w);
+      srChip.textContent = ok ? "SR: 2x GPU" : "SR: unsupported";
+      if (!ok) return;
+      srChip.classList.add("ok");
+      // Safety valve: SR plus 1024px film passes must keep up with the 24 fps reel. If the GPU
+      // can't (average frame > 50 ms over 3 s, after a 1 s warm-up), fall back to the 512 path.
+      setTimeout(() => {
+        let n = 0; const t0 = performance.now();
+        const tick = () => {
+          n++;
+          const dt = performance.now() - t0;
+          if (dt < 3000) { requestAnimationFrame(tick); return; }
+          if (document.visibilityState === "visible" && dt / n > 50) {
+            fx.disableSR();
+            srChip.textContent = "SR: off (slow GPU)";
+            srChip.classList.remove("ok");
+          }
+        };
+        requestAnimationFrame(tick);
+      }, 1000);
+    })
+    .catch((e) => { srChip.textContent = "SR: off"; console.warn("SR weights failed to load", e); });
+}
 
 // Offscreen 96x96 canvases
 const cropCanvas = document.createElement("canvas");
