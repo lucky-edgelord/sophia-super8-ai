@@ -600,7 +600,7 @@ const predCtx = predCanvas.getContext("2d");
 const predImgData = predCtx.createImageData(96, 96);
 
 // Off-main-thread Pocket TTS worker (keeps WebGL2 + idle video smooth during synthesis)
-const ttsWorker = new Worker("./tts_worker.js?v=1");
+const ttsWorker = new Worker("./tts_worker.js?v=2");
 let ttsReqId = 1;
 const ttsPending = new Map();
 ttsWorker.onmessage = ({ data }) => {
@@ -1080,9 +1080,9 @@ fetch("./avatar.mp4")
       lipChip.classList.add("ok");
     })();
 
-    // 3. Load Pocket TTS 2M ONNX off-main-thread
+    // 3. Load Pocket TTS 2M (Rust runtime, sophia_rt.wasm) off-main-thread
     const ttsReady = (async () => {
-      await ttsCall("load", { baseUrl: "./pocket_tts" });
+      await ttsCall("load", { wasmUrl: "./sophia_rt.wasm" });
       ttsChip.textContent = "Pocket TTS 2M: ready";
       ttsChip.classList.add("ok");
     })();
