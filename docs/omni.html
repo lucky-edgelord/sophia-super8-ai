@@ -188,7 +188,7 @@ const brainThreads = iso ? Math.max(2, Math.min(4, cores - 2)) : 1;     // leave
 const eyesThreads = iso ? Math.max(1, Math.min(4, cores)) : 1;   // the eyes run while the brain is only waiting
 const modelHost = new URLSearchParams(location.search).get("models");   // test mirror only; normally Hugging Face
 const libHost = new URLSearchParams(location.search).get("lib");        // test mirror only; normally jsDelivr
-const brain = new Worker("./omni/brain.js?v=9", { type: "module" });
+const brain = new Worker("./omni/brain.js?v=10", { type: "module" });
 const eyes = new Worker("./omni/eyes.js?v=3", { type: "module" });
 const lip = new Worker("./omni/lip.js?v=2");
 const voice = new Worker("./omni/tts.js?v=1");
