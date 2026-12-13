@@ -61,8 +61,8 @@ out loud, with lip sync, and if the camera is on she can see you. Everything run
   Qwen2-0.5B brain that speaks directly (SNAC 24 kHz codec). Same SophiaTinyNet lip sync and Super 8 look as the main page.
 - **Engine:** a Rust → WebAssembly port in `omni-rt/` (int8 weights, relaxed-SIMD int8 dot products,
   WebAssembly threads). Verified token-for-token against the PyTorch reference.
-- **Workers:** `omni/brain.js` (hear, see, think; streams speech codes) → `omni/voice.js` (SNAC decoder) → page
-  (playback + lip sync). Voice activity detection on the mic; talking over her interrupts her.
+- **Workers:** `omni/brain.js` (hear, see, think; streams speech codes) → `omni/voice.js` (SNAC decoder, int8) → page
+  (playback), with `omni/lip.js` running lip sync at 24 fps on an incrementally built mel spectrogram. Voice activity detection on the mic; talking over her interrupts her.
 - **Download:** ~790 MB of weights on first visit (`omni/weights/`, cached afterwards).
 - **Needs:** a recent Chrome/Edge/Firefox/Safari with WebAssembly SIMD. Threads need cross-origin isolation
   (the existing `coi-serviceworker.js` provides it); without it a single-thread build is used and she will pause to buffer.
