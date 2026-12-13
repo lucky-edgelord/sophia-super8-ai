@@ -1,0 +1,17 @@
+diff --git a/llama-cpp-sys-4/build.rs b/llama-cpp-sys-4/build.rs
+index 7b96715..f554fb5 100644
+--- a/llama-cpp-sys-4/build.rs
++++ b/llama-cpp-sys-4/build.rs
+@@ -3155,7 +3155,11 @@ fn main() {
+     // shim and then fail to link its implementation. Tools (including mtmd)
+     // remain opt-in.
+     config.define("LLAMA_BUILD_COMMON", "ON");
+-    if cfg!(feature = "mtmd") {
++    if cfg!(feature = "mtmd") && is_emscripten {
++        // llama.cpp skips tools/ under Emscripten; build libmtmd on its own instead.
++        config.define("LLAMA_BUILD_TOOLS", "OFF");
++        config.define("LLAMA_BUILD_MTMD", "ON");
++    } else if cfg!(feature = "mtmd") {
+         config.define("LLAMA_BUILD_TOOLS", "ON");
+     } else {
+         config.define("LLAMA_BUILD_TOOLS", "OFF");

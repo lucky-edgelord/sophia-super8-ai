@@ -1,0 +1,13 @@
+[package]
+name = "sophia-brain"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "sophia-brain"
+path = "src/main.rs"
+
+[dependencies]
+llama-cpp-sys-4 = { path = "../../llama-cpp-sys-4", default-features = false, features = ["mtmd"] }
+llama-cpp-4 = { path = "../../llama-cpp-4", default-features = false, features = ["mtmd"] }
