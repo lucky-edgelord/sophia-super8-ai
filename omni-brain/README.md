@@ -2,9 +2,9 @@
 
 `src/main.rs` is a small program on [llama-cpp-rs](https://github.com/eugenehp/llama-cpp-rs) (`llama-cpp-4`, with
 `mtmd` multimodal support), compiled to WebAssembly with Emscripten, threads and SIMD. The Omni page runs it as Sophia's **brain**
-(`docs/omni/brain.js`) with Qwen3-0.6B Q4_K_M: `brain_prepare` reads the system prompt and the latest camera caption
-(from Florence-2 in `docs/omni/eyes.js`) into the KV cache while Sophia is idle; `brain_ask` then reads only the
-question, and `brain_next` streams the answer.
+(`docs/omni/brain.js`) with LFM2-350M Q4_K_M: `brain_prepare` reads the system prompt into the KV cache once; `brain_ask` then reads
+only the question (plus a Florence-2 caption from `docs/omni/eyes.js` when the camera is on), and `brain_next`
+streams the answer.
 
 The engine can also run a vision model: `brain_load` with an mmproj file, plus `brain_see` / `brain_set_seen`
 (used by the earlier SmolVLM-500M version of the page).

@@ -59,12 +59,13 @@ with lip sync, and if the camera is on she can see you. Everything runs in the b
 
 - **Ears:** [Moonshine Tiny](https://huggingface.co/onnx-community/moonshine-tiny-ONNX) (27M) via Transformers.js.
 - **Eyes:** [Florence-2-base-ft](https://huggingface.co/onnx-community/Florence-2-base-ft) (int8) via Transformers.js
-  captions the camera in the background while she is idle (about every 15 s).
-- **Brain:** [Qwen3-0.6B](https://huggingface.co/unsloth/Qwen3-0.6B-GGUF) (Q4_K_M GGUF, thinking off) on **llama.cpp
-  compiled to WebAssembly** with threads and SIMD (see `omni-brain/`). Her instructions and the latest caption are
-  pre-read while she is idle, so a question only costs its own words.
+  takes one short caption of the current camera frame when you stop talking. With the camera off, nothing about
+  seeing goes into her prompt.
+- **Brain:** [LFM2-350M](https://huggingface.co/LiquidAI/LFM2-350M-GGUF) (Q4_K_M GGUF) on **llama.cpp compiled to
+  WebAssembly** with threads and SIMD (see `omni-brain/`). Her short instructions are pre-read once, so each question
+  only costs its own words (plus the caption).
 - **Voice + face:** Sophia's Pocket TTS (Rust/WebAssembly), sentence by sentence as the answer streams, with the
   same SophiaTinyNet lip sync (`omni/lip.js`) and Super 8 look as the main page.
-- **Download:** ~660 MB on first visit (models from Hugging Face, cached afterwards).
+- **Download:** ~500 MB on first visit (models from Hugging Face, cached afterwards).
 - **Needs:** a recent browser with WebAssembly SIMD and threads (the existing `coi-serviceworker.js` provides the
   cross-origin isolation). More CPU cores = smoother; 4+ recommended.

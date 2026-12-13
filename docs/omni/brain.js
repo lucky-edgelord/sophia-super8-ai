@@ -1,16 +1,17 @@
-// Brain worker: Moonshine Tiny hears the question (ONNX Runtime via Transformers.js), then Qwen3-0.6B
-// on llama.cpp (WebAssembly threads + SIMD) answers, using the latest caption from the eyes worker.
+// Brain worker: Moonshine Tiny hears the question (ONNX Runtime via Transformers.js), then LFM2-350M
+// on llama.cpp (WebAssembly threads + SIMD) answers, with a caption of the current camera frame from the eyes worker.
 import { MODELS, modelUrl, fetchBlob, startEngine } from "./llm/engine.js";
 
 const ASR_ID = "onnx-community/moonshine-tiny-ONNX";
-const SYSTEM = "You are Sophia, a warm, witty woman being filmed on vintage Super 8 film, talking out loud with the person in front of you. " +
-  "Answer in one or two short, natural spoken sentences. Never use lists or emoji.";
-const sees = (c) => c ? ` Through your camera you can see the person you are talking to. What you see right now: ${c}` : "";
+const SYSTEM = "You are Sophia, a warm, witty woman talking out loud. Reply in one or two short sentences.";
+// Only added when the camera is on; with it off, her prompt says nothing about seeing.
+const seeing = (c) => `[Your camera shows: ${c}. Don't invent other details.]\n`;
 
 // Transformers.js (for Moonshine) comes from jsDelivr, pinned; ONNX Runtime's WASM loads from there too.
 const TJS = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
 let asr = null, E = null, out = 0, stopFlag = false;
-let caption = "", prepared = null;   // the caption whose instructions are in the KV cache
+const captions = new Map();   // turn id -> { promise, resolve } for the caption of the frame taken when you stopped talking
+const captionFor = (id) => { if (!captions.has(id)) { let resolve; const promise = new Promise((r) => (resolve = r)); captions.set(id, { promise, resolve }); } return captions.get(id); };
 const post = (m) => self.postMessage(m);
 
 async function init({ threads, modelHost, libHost }) {
@@ -31,24 +32,17 @@ async function init({ threads, modelHost, libHost }) {
   if (E.M._brain_load(E.cstr("/m/lm.gguf"), E.cstr(""), 2048, threads, 0) !== 0) throw new Error("brain: load failed");
   out = E.M._malloc(512);
   asr = await asrP;
-  prepare("");
+  prepare();
   post({ type: "ready", threads });
 }
 
-// Qwen3 chat format; the empty think block turns its reasoning mode off.
-const prefix = (c) => `<|im_start|>system\n${SYSTEM}${sees(c)}<|im_end|>\n<|im_start|>user\n`;
-
-// Read the instructions (with the latest caption) into the KV cache ahead of time, so a question only costs its own words.
-function prepare(c) {
+// LFM2 chat format (the engine adds the start-of-text token). The instructions are read into the KV cache once,
+// so each question only costs its own words.
+const PREFIX = `<|im_start|>system\n${SYSTEM}<|im_end|>\n<|im_start|>user\n`;
+function prepare() {
   const t = performance.now();
-  E.M._brain_prepare(E.cstr(prefix(c)), 0);
-  prepared = c;
-  post({ type: "prepared", caption: c, ms: Math.round(performance.now() - t) });
-}
-
-function setSeen({ caption: c }) {
-  caption = c || "";
-  prepare(caption);
+  E.M._brain_prepare(E.cstr(PREFIX), 0);
+  post({ type: "prepared", ms: Math.round(performance.now() - t) });
 }
 
 const ch = new MessageChannel(); let wake = null;
@@ -62,10 +56,16 @@ async function turn({ id, pcm, useImage }) {
   const tHeard = performance.now();
   post({ type: "heard", id, text: heard, ms: Math.round(tHeard - t0) });
   if (!heard || stopFlag) { post({ type: "done", id }); return; }
-  const c = useImage ? caption : "";
-  if (prepared !== c) prepare(c);
+  let c = "";
+  if (useImage) {
+    const t = performance.now();
+    c = await Promise.race([captionFor(id).promise, new Promise((r) => setTimeout(() => r(""), 30000))]);
+    post({ type: "looked", id, caption: c, waitMs: Math.round(performance.now() - t) });
+  }
+  captions.delete(id);
+  if (stopFlag) { post({ type: "done", id }); return; }
   const look = !!c;
-  const suffix = `${heard}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n`;
+  const suffix = `${look ? seeing(c) : ""}${heard}<|im_end|>\n<|im_start|>assistant\n`;
   const n = E.M._brain_ask(E.cstr(suffix));
   const tPre = performance.now();
   let first = 0, k = 0;
@@ -87,11 +87,11 @@ async function turn({ id, pcm, useImage }) {
 let queue = Promise.resolve();
 self.onmessage = (e) => {
   const d = e.data;
-  if (d.type === "stop") { stopFlag = true; return; }
+  if (d.type === "stop") { stopFlag = true; for (const c of captions.values()) c.resolve(""); return; }
+  if (d.type === "seen") { captionFor(d.id).resolve(d.caption || ""); return; }   // not queued: a turn may be waiting for it
   queue = queue.then(async () => {
     try {
       if (d.type === "init") await init(d);
-      else if (d.type === "seen") setSeen(d);
       else if (d.type === "turn") await turn(d);
     } catch (err) { post({ type: "error", id: d.id, message: String(err && err.message || err) }); }
   });
