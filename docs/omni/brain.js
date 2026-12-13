@@ -6,8 +6,6 @@ const ASR_ID = "onnx-community/moonshine-tiny-ONNX";
 const SYSTEM = "You are Sophia, a warm, witty woman talking out loud. Reply in one or two short sentences.";
 // Only added when the camera is on; with it off, her prompt says nothing about seeing.
 const seeing = (c) => `[Your camera shows: ${c}. Don't invent other details.]\n`;
-// The user's local date and time, added to every question (not the cached instructions, so it stays current).
-const now = () => `[It is ${new Date().toLocaleString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric", hour: "numeric", minute: "2-digit" })}.]\n`;
 
 // Transformers.js (for Moonshine) comes from jsDelivr, pinned; ONNX Runtime's WASM loads from there too.
 const TJS = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
@@ -40,11 +38,14 @@ async function init({ threads, modelHost, libHost }) {
 
 // LFM2 chat format (the engine adds the start-of-text token). The instructions are read into the KV cache once,
 // so each question only costs its own words.
-const PREFIX = `<|im_start|>system\n${SYSTEM}<|im_end|>\n<|im_start|>user\n`;
+// She remembers the last two exchanges: they are read in with the instructions, after each turn, while she is idle.
+const KEEP = 2, history = [];
+const prefix = () => `<|im_start|>system\n${SYSTEM}<|im_end|>\n` +
+  history.map((h) => `<|im_start|>user\n${h.u}<|im_end|>\n<|im_start|>assistant\n${h.a}<|im_end|>\n`).join("") + "<|im_start|>user\n";
 function prepare() {
   const t = performance.now();
-  E.M._brain_prepare(E.cstr(PREFIX), 0);
-  post({ type: "prepared", ms: Math.round(performance.now() - t) });
+  E.M._brain_prepare(E.cstr(prefix()), 0);
+  post({ type: "prepared", remembered: history.length, ms: Math.round(performance.now() - t) });
 }
 
 const ch = new MessageChannel(); let wake = null;
@@ -67,21 +68,24 @@ async function turn({ id, pcm, useImage }) {
   captions.delete(id);
   if (stopFlag) { post({ type: "done", id }); return; }
   const look = !!c;
-  const suffix = `${now()}${look ? seeing(c) : ""}${heard}<|im_end|>\n<|im_start|>assistant\n`;
+  const suffix = `${look ? seeing(c) : ""}${heard}<|im_end|>\n<|im_start|>assistant\n`;
   const n = E.M._brain_ask(E.cstr(suffix));
   const tPre = performance.now();
-  let first = 0, k = 0;
+  let first = 0, k = 0, said = "";
   const dec = new TextDecoder();
   for (;;) {
     const m = E.M._brain_next(out, 512);
     if (m < 0) break;
     if (!first) first = performance.now();
     k++;
-    post({ type: "text", id, text: dec.decode(E.M.HEAPU8.slice(out, out + m), { stream: true }) });
+    const piece = dec.decode(E.M.HEAPU8.slice(out, out + m), { stream: true });
+    said += piece;
+    post({ type: "text", id, text: piece });
     await yieldNow();
     if (stopFlag) { E.M._brain_stop(); break; }
   }
   const t1 = performance.now();
+  if (said.trim()) { history.push({ u: heard, a: said.trim() }); if (history.length > KEEP) history.shift(); }
   post({ type: "done", id, looked: look, promptTokens: n, heardMs: Math.round(tHeard - t0), prefillMs: Math.round(tPre - tHeard),
          firstTextMs: first ? Math.round(first - tHeard) : 0, totalMs: Math.round(t1 - t0), pieces: k, perSec: first ? +(k / ((t1 - first) / 1000)).toFixed(1) : 0 });
 }
