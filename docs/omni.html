@@ -461,6 +461,12 @@ function lipStep(ts) {
         lipBusy = true; lipBox = box;
         lip.postMessage({ type: "frame", id: turn.id, seq: ++lipSeq, pos, face }, [face.buffer]);
       } else liveCtx.drawImage(frameCanvas, 0, 0);
+    } else {
+      // No audio right now (waiting for her next words): keep her idle motion going, mouth closed, instead of freezing.
+      lastLipT = ts;
+      frameCtx.drawImage(idle, 0, 0, 512, 512);
+      liveCtx.drawImage(frameCanvas, 0, 0);
+      T.gapFrames = (T.gapFrames || 0) + 1;
     }
   }
   requestAnimationFrame(lipStep);
