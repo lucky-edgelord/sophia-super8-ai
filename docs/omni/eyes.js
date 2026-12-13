@@ -32,7 +32,6 @@ async function init({ threads, modelHost, libHost }) {
     AutoProcessor.from_pretrained(MODEL, { progress_callback }),
   ]);
   postMessage({ type: "log", text: "model + processor loaded" });
-  processor.image_processor.size = { height: 384, width: 384 };   // a quarter of the default 768 px work; plenty for a short caption
   prompts = processor.construct_prompts(TASK);
   postMessage({ type: "ready" });
 }

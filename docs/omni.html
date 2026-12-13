@@ -189,7 +189,7 @@ const eyesThreads = iso ? Math.max(1, Math.min(2, cores - 2)) : 1;   // leave ro
 const modelHost = new URLSearchParams(location.search).get("models");   // test mirror only; normally Hugging Face
 const libHost = new URLSearchParams(location.search).get("lib");        // test mirror only; normally jsDelivr
 const brain = new Worker("./omni/brain.js?v=13", { type: "module" });
-const eyes = new Worker("./omni/eyes.js?v=6", { type: "module" });
+const eyes = new Worker("./omni/eyes.js?v=7", { type: "module" });
 const lip = new Worker("./omni/lip.js?v=2");
 const voice = new Worker("./omni/tts.js?v=1");
 
@@ -397,7 +397,9 @@ function onMic(block) {
       const all = new Float32Array(VAD.len); let p = 0; for (const b of VAD.buf) { all.set(b, p); p += b.length; }
       VAD.buf = [];
       const speech = all.subarray(0, Math.max(0, all.length - Math.round(sr * 0.3)));   // keep ~0.4 s of trailing silence (helps the last word)
-      log(`you stopped talking (${(speech.length / sr).toFixed(1)} s of speech)${speech.length > sr * 0.3 ? "" : ", too short, ignored"}`);
+      let pk = 0, ss = 0; for (let i = 0; i < speech.length; i++) { const v = Math.abs(speech[i]); if (v > pk) pk = v; ss += v * v; }
+      const db = (x) => (x > 0 ? (20 * Math.log10(x)).toFixed(0) : "-inf");
+      log(`you stopped talking (${(speech.length / sr).toFixed(1)} s; loudness peak ${db(pk)} dB, average ${db(Math.sqrt(ss / Math.max(1, speech.length)))} dB)${speech.length > sr * 0.3 ? "" : ", too short, ignored"}`);
       if (speech.length > sr * 0.3) ask(resample(speech, sr, 16000));
       else setHud(micStream ? "LISTENING" : "STANDBY");
     }
