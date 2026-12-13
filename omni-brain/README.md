@@ -1,14 +1,13 @@
 # Sophia's brain: llama.cpp in the browser
 
 `src/main.rs` is a small program on [llama-cpp-rs](https://github.com/eugenehp/llama-cpp-rs) (`llama-cpp-4`, with
-`mtmd` multimodal support), compiled to WebAssembly with Emscripten, threads and SIMD. The Omni page runs two
-instances of it:
+`mtmd` multimodal support), compiled to WebAssembly with Emscripten, threads and SIMD. The Omni page runs it as Sophia's **brain**
+(`docs/omni/brain.js`) with Qwen3-0.6B Q4_K_M: `brain_prepare` reads the system prompt and the latest camera caption
+(from Florence-2 in `docs/omni/eyes.js`) into the KV cache while Sophia is idle; `brain_ask` then reads only the
+question, and `brain_next` streams the answer.
 
-- **brain** (`docs/omni/brain.js`): SmolVLM-500M-Instruct Q4_K_M. `brain_prepare` reads the system prompt and the
-  latest camera view into the KV cache while Sophia is idle; `brain_ask` then reads only the question, and
-  `brain_next` streams the answer.
-- **eyes** (`docs/omni/eyes.js`): vocabulary-only model + SmolVLM's vision projector (`brain_see`), encoding camera
-  frames in the background so the brain never waits on vision.
+The engine can also run a vision model: `brain_load` with an mmproj file, plus `brain_see` / `brain_set_seen`
+(used by the earlier SmolVLM-500M version of the page).
 
 ## Build
 
