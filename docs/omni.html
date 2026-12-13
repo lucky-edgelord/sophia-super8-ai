@@ -38,6 +38,14 @@ html,body{height:100%;margin:0;overflow:hidden;background:#070605;color:var(--in
 .ctl.on.hot{box-shadow:0 0 0 3px rgba(255,140,105,.35)}
 .ctl .slash{display:none}
 .ctl:not(.on) .slash{display:block}
+.log{position:absolute;left:8px;top:34px;right:8px;max-height:46%;display:flex;flex-direction:column;z-index:5;
+  background:rgba(10,8,6,.88);border:1px solid rgba(255,190,110,.35);border-radius:8px;font:11px/1.35 ui-monospace,Menlo,Consolas,monospace;color:#f3dcb6}
+.log[hidden]{display:none}
+.log-bar{display:flex;gap:6px;align-items:center;padding:5px 8px;border-bottom:1px solid rgba(255,190,110,.2)}
+.log-bar b{flex:1;font-weight:600;letter-spacing:.08em}
+.log-bar button{font:inherit;color:inherit;background:rgba(255,190,110,.14);border:1px solid rgba(255,190,110,.35);border-radius:4px;padding:2px 8px;cursor:pointer}
+.log pre{margin:0;padding:6px 8px;overflow:auto;white-space:pre-wrap;word-break:break-word;user-select:text}
+.log .e{color:#ff9a80}
 </style>
 </head>
 <body>
@@ -55,9 +63,16 @@ html,body{height:100%;margin:0;overflow:hidden;background:#070605;color:var(--in
     <button class="ctl" id="cam-btn" type="button" title="Camera" aria-label="Camera" aria-pressed="false" disabled>
       <svg viewBox="0 0 24 24"><rect x="3" y="7" width="13" height="10" rx="2"/><path d="M16 11l5-3v8l-5-3z"/><path class="slash" d="M4 4l16 16"/></svg>
     </button>
+    <button class="ctl" id="log-btn" type="button" title="Log (L)" aria-label="Log" aria-pressed="false">
+      <svg viewBox="0 0 24 24"><path d="M5 6h14M5 10h14M5 14h9M5 18h6"/></svg>
+    </button>
     <button class="ctl" id="fs-btn" type="button" title="Toggle fullscreen" aria-label="Toggle fullscreen">
       <svg viewBox="0 0 24 24" id="fs-icon"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
     </button>
+  </div>
+  <div class="log" id="log" hidden>
+    <div class="log-bar"><b>LOG</b><button type="button" id="log-copy">Copy</button><button type="button" id="log-clear">Clear</button></div>
+    <pre id="log-text"></pre>
   </div>
 </div>
 
@@ -69,6 +84,36 @@ const stage = $("#stage"), idle = $("#idle"), liveCanvas = $("#live-canvas"), fx
 const hud = $("#hud-r"), micBtn = $("#mic-btn"), camBtn = $("#cam-btn"), fsBtn = $("#fs-btn"), camPreview = $("#cam-preview");
 const liveCtx = liveCanvas.getContext("2d", { willReadFrequently: true });
 const T = (window.__OMNI_TEST__ = { turnRef: null, ready: false, turns: 0, heardMs: 0, firstAudioMs: 0, sps: 0, underruns: 0, lipFrames: 0, chunks: 0, errors: [] });
+T.errors.push = function (...a) { for (const m of a) log("ERROR " + m, true); return Array.prototype.push.apply(this, a); };
+
+// ------------------------------------------------------------------ log (toggle with the list button or the L key)
+// Always recorded; shown only when switched on. "Copy" puts the whole log on the clipboard to paste into a bug report.
+const LOG = { lines: [], t0: performance.now(), el: $("#log"), text: $("#log-text"), btn: $("#log-btn") };
+const esc = (x) => x.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+function log(msg, err = false) {
+  const line = `${((performance.now() - LOG.t0) / 1000).toFixed(1).padStart(6)}s  ${msg}`;
+  LOG.lines.push({ line, err }); if (LOG.lines.length > 600) LOG.lines.shift();
+  if (!LOG.el.hidden) { const atEnd = LOG.text.scrollTop + LOG.text.clientHeight >= LOG.text.scrollHeight - 4;
+    LOG.text.insertAdjacentHTML("beforeend", (err ? `<span class="e">${esc(line)}</span>` : esc(line)) + "\n"); if (atEnd) LOG.text.scrollTop = LOG.text.scrollHeight; }
+}
+function showLog(on) {
+  LOG.el.hidden = !on; LOG.btn.classList.toggle("on", on); LOG.btn.setAttribute("aria-pressed", String(on));
+  try { localStorage.setItem("sophia-omni-log", on ? "1" : "0"); } catch {}
+  if (on) { LOG.text.innerHTML = LOG.lines.map((l) => (l.err ? `<span class="e">${esc(l.line)}</span>` : esc(l.line))).join("\n") + "\n"; LOG.text.scrollTop = LOG.text.scrollHeight; }
+}
+LOG.btn.addEventListener("click", () => showLog(LOG.el.hidden));
+addEventListener("keydown", (e) => { if ((e.key === "l" || e.key === "L") && !e.ctrlKey && !e.metaKey && !e.altKey) showLog(LOG.el.hidden); });
+$("#log-clear").addEventListener("click", () => { LOG.lines = []; LOG.text.innerHTML = ""; });
+$("#log-copy").addEventListener("click", async (e) => {
+  const txt = LOG.lines.map((l) => l.line).join("\n");
+  try { await navigator.clipboard.writeText(txt); e.target.textContent = "Copied"; }
+  catch { const r = document.createRange(); r.selectNodeContents(LOG.text); getSelection().removeAllRanges(); getSelection().addRange(r); e.target.textContent = "Selected"; }
+  setTimeout(() => (e.target.textContent = "Copy"), 1500);
+});
+try { if (localStorage.getItem("sophia-omni-log") === "1") showLog(true); } catch {}
+addEventListener("error", (e) => log("page error: " + (e.message || e), true));
+addEventListener("unhandledrejection", (e) => log("page error: " + ((e.reason && e.reason.message) || e.reason), true));
+log(`start · ${navigator.hardwareConcurrency || "?"} cores · isolated ${self.crossOriginIsolated} · ${navigator.userAgent.replace(/^Mozilla\/5\.0 /, "")}`);
 
 const setHud = (text, cls = "") => { hud.textContent = text; hud.className = "hud r" + (cls ? " " + cls : ""); };
 
@@ -143,7 +188,7 @@ const brainThreads = iso ? Math.max(2, Math.min(4, cores - 2)) : 1;     // leave
 const eyesThreads = iso ? Math.max(1, Math.min(4, cores)) : 1;   // the eyes run while the brain is only waiting
 const modelHost = new URLSearchParams(location.search).get("models");   // test mirror only; normally Hugging Face
 const libHost = new URLSearchParams(location.search).get("lib");        // test mirror only; normally jsDelivr
-const brain = new Worker("./omni/brain.js?v=8", { type: "module" });
+const brain = new Worker("./omni/brain.js?v=9", { type: "module" });
 const eyes = new Worker("./omni/eyes.js?v=3", { type: "module" });
 const lip = new Worker("./omni/lip.js?v=2");
 const voice = new Worker("./omni/tts.js?v=1");
@@ -155,20 +200,23 @@ voice.onerror = (e) => fail("voice: " + (e.message || e));
 const brainReady = new Promise((resolve) => {
   brain.onmessage = (e) => {
     const d = e.data;
-    if (d.type === "progress") setHud(`LOADING ${Math.min(99, Math.floor((d.got / d.total) * 100))}%`);
-    else if (d.type === "ready") { T.brain = d; resolve(); eyes.postMessage({ type: "init", threads: eyesThreads, modelHost, libHost }); }
+    if (d.type === "progress") { const pc = Math.min(99, Math.floor((d.got / d.total) * 100)); setHud(`LOADING ${pc}%`);
+      if (pc >= (LOG.nextPc || 0)) { log(`loading ${pc}% (${(d.got / 1048576).toFixed(0)} of ${(d.total / 1048576).toFixed(0)} MB)`); LOG.nextPc = pc + 10; } }
+    else if (d.type === "log") log("brain: " + d.text, /error|fail|abort/i.test(d.text));
+    else if (d.type === "ready") { log("brain ready (hearing + words)"); T.brain = d; resolve(); eyes.postMessage({ type: "init", threads: eyesThreads, modelHost, libHost }); }
     else if (d.type === "error") { if (d.id === turn.id && turn.active) { T.errors.push(d.message); endText(d.id); } else fail(d.message); }
-    else if (d.type === "heard" && d.id === turn.id) { T.heard = d.text; T.heardMs = d.ms; }
-    else if (d.type === "prepared") { T.prepared = d; }
-    else if (d.type === "looked" && d.id === turn.id) { T.caption = d.caption; T.lookWaitMs = d.waitMs; }
+    else if (d.type === "heard" && d.id === turn.id) { T.heard = d.text; T.heardMs = d.ms; log(`#${d.id} heard (${d.ms} ms): "${d.text}"`); }
+    else if (d.type === "prepared") { T.prepared = d; log(`brain read her instructions (${d.ms} ms)`); }
+    else if (d.type === "looked" && d.id === turn.id) { T.caption = d.caption; T.lookWaitMs = d.waitMs; log(`#${d.id} brain waited ${d.waitMs} ms for the caption`); }
     else if (d.type === "text" && d.id === turn.id) onText(d.text);
-    else if (d.type === "done" && d.id === turn.id) { T.brainDone = d; endText(d.id); }
+    else if (d.type === "done" && d.id === turn.id) { T.brainDone = d; endText(d.id);
+      if (d.pieces != null) log(`#${d.id} words done: ${d.promptTokens} prompt tokens, prefill ${d.prefillMs} ms, first text ${d.firstTextMs} ms after hearing, ${d.pieces} pieces at ${d.perSec}/s, total ${d.totalMs} ms${d.looked ? " (with caption)" : ""}`); }
   };
 });
 const voiceReady = new Promise((resolve) => {
   voice.onmessage = (e) => {
     const d = e.data;
-    if (d.type === "ready") { T.voice = d; resolve(); }
+    if (d.type === "ready") { log(`voice ready${d.relaxed ? " (relaxed SIMD)" : ""}`); T.voice = d; resolve(); }
     else if (d.type === "error") T.errors.push("tts: " + d.message);
     else if (d.type === "pcm") onPcm(d);
     else if (d.type === "end" && d.id === turn.id) {
@@ -177,21 +225,25 @@ const voiceReady = new Promise((resolve) => {
     }
   };
 });
+log(`threads: brain ${brainThreads}, eyes ${eyesThreads}`);
 brain.postMessage({ type: "init", threads: brainThreads, modelHost, libHost });
 
 // Eyes: when you stop talking, one look at the current camera frame. The caption is passed straight to the brain.
 const EYES = { ready: false };
 eyes.onmessage = (e) => {
   const d = e.data;
-  if (d.type === "ready") { EYES.ready = true; T.eyes = true; }
+  if (d.type === "ready") { EYES.ready = true; T.eyes = true; log("eyes ready (Florence-2)"); }
+  else if (d.type === "log") log("eyes: " + d.text);
+  else if (d.type === "progress") { const pc = Math.floor((d.got / d.total) * 100); if (pc >= (EYES.nextPc || 0)) { log(`eyes loading ${pc}%`); EYES.nextPc = pc + 25; } }
   else if (d.type === "error") { T.errors.push(d.message); if (d.id) brain.postMessage({ type: "seen", id: d.id, caption: "" }); }
-  else if (d.type === "seen") { T.seenMs = d.ms; T.seen = (T.seen || 0) + 1; brain.postMessage({ type: "seen", id: d.id, caption: d.caption }); }
+  else if (d.type === "seen") { T.seenMs = d.ms; T.seen = (T.seen || 0) + 1; log(`#${d.id} eyes (${d.ms} ms): "${d.caption}"`); brain.postMessage({ type: "seen", id: d.id, caption: d.caption }); }
 };
 eyes.onerror = (e) => T.errors.push("eyes: " + (e.message || e));
 function look(id) {
   if (!EYES.ready || !camStream) return false;
   const img = snapshot();
   if (!img) return false;
+  log(`#${id} eyes looking (${img.w}x${img.h} frame)`);
   eyes.postMessage({ type: "see", id, rgb: img.rgb, w: img.w, h: img.h }, [img.rgb.buffer]);
   return true;
 }
@@ -240,6 +292,7 @@ let boxData = null;
     boxData = await fetch("./sophia_boxes.json").then((r) => r.json());
     await Promise.all([brainReady, voiceReady, lipReady]);
     T.ready = true;   // the eyes finish loading in the background
+    log("ready");
     micBtn.disabled = camBtn.disabled = false;
     setHud("STANDBY");
   } catch (e) { fail(String(e.message || e)); }
@@ -254,12 +307,14 @@ camBtn.addEventListener("click", async () => {
   if (camStream) {
     camStream.getTracks().forEach((t) => t.stop()); camStream = null;
     camPreview.hidden = true; camBtn.classList.remove("on"); camBtn.setAttribute("aria-pressed", "false");
+    log("camera off");
     return;
   }
   try {
     camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } } });
     camPreview.srcObject = camStream; await camPreview.play();
     camPreview.hidden = false; camBtn.classList.add("on"); camBtn.setAttribute("aria-pressed", "true");
+    log(`camera on (${camPreview.videoWidth}x${camPreview.videoHeight})`);
   } catch (e) { fail("camera: " + (e.message || e)); }
 });
 // Camera frame for the eyes: RGB, longest edge 512
@@ -283,7 +338,7 @@ micBtn.addEventListener("click", async () => {
   ensureAudio();
   if (audioCtx.state === "suspended") await audioCtx.resume();
   if (micStream) {
-    micStream.getTracks().forEach((t) => t.stop()); micStream = null; micNode && micNode.disconnect(); micNode = null;
+    micStream.getTracks().forEach((t) => t.stop()); micStream = null; micNode && micNode.disconnect(); micNode = null; log("mic off");
     micBtn.classList.remove("on", "hot"); micBtn.setAttribute("aria-pressed", "false");
     VAD.state = "idle"; if (!turn.active) setHud("STANDBY");
     return;
@@ -297,6 +352,7 @@ micBtn.addEventListener("click", async () => {
     src.connect(micNode);
     const sink = audioCtx.createGain(); sink.gain.value = 0; micNode.connect(sink); sink.connect(audioCtx.destination);
     micBtn.classList.add("on"); micBtn.setAttribute("aria-pressed", "true");
+    log(`mic on (${audioCtx.sampleRate} Hz)`);
     if (!turn.active) setHud("LISTENING");
   } catch (e) { fail("microphone: " + (e.message || e)); }
 });
@@ -319,6 +375,7 @@ function onMic(block) {
     if (VAD.hot >= (speaking ? 12 : 4)) {                                 // 80 ms (240 ms over her own voice)
       VAD.state = "speech"; VAD.buf = VAD.pre.slice(); VAD.len = VAD.buf.reduce((a, b) => a + b.length, 0); VAD.pre = []; VAD.silence = 0;
       micBtn.classList.add("hot");
+      log(turn.active ? "you started talking (she stops)" : "you started talking");
       interrupt();                                                       // barge-in: she stops when you talk
       setHud("LISTENING", "on-air");
     }
@@ -330,6 +387,7 @@ function onMic(block) {
       const all = new Float32Array(VAD.len); let p = 0; for (const b of VAD.buf) { all.set(b, p); p += b.length; }
       VAD.buf = [];
       const speech = all.subarray(0, Math.max(0, all.length - Math.round(sr * 0.3)));   // keep ~0.4 s of trailing silence (helps the last word)
+      log(`you stopped talking (${(speech.length / sr).toFixed(1)} s of speech)${speech.length > sr * 0.3 ? "" : ", too short, ignored"}`);
       if (speech.length > sr * 0.3) ask(resample(speech, sr, 16000));
       else setHud(micStream ? "LISTENING" : "STANDBY");
     }
@@ -367,6 +425,7 @@ function ask(pcm16k) {
   SPEAK.buf = ""; SPEAK.said = "";
   setHud("THINKING");
   lip.postMessage({ type: "begin", id: turn.id });
+  log(`#${turn.id} turn starts${camStream ? (EYES.ready ? "" : " (camera on, eyes still loading)") : " (camera off)"}`);
   const useImage = look(turn.id);
   brain.postMessage({ type: "turn", id: turn.id, pcm: pcm16k, useImage }, [pcm16k.buffer]);
 }
@@ -388,6 +447,7 @@ function pump() {
   const queued = turn.pending.reduce((a, p) => a + p.length, 0) / 24000;
   if (turn.playing && !turn.buffering && turn.nextT < now + 0.03) {           // ran dry: rebuffer
     turn.buffering = true; turn.lead = Math.min(3, turn.lead + 0.75); T.rebuffers++;
+    log(`#${turn.id} pause: voice ran out of words (waiting for ${turn.lead.toFixed(2)} s of audio)`);
   }
   if (turn.buffering) {
     if (queued < turn.lead && !turn.streamEnded) return;
@@ -397,6 +457,7 @@ function pump() {
   if (!turn.playing) {
     turn.playing = true;
     T.firstAudioMs = Math.round(performance.now() - turn.t0);
+    log(`#${turn.id} she starts speaking, ${T.firstAudioMs} ms after you stopped`);
     liveCtx.drawImage(idle, 0, 0, 512, 512);
     if (!fx) liveCanvas.hidden = false; else fx.setSpeakTarget(1);
     s8.hissGain.gain.setTargetAtTime(0.024, now, 0.08);
@@ -419,6 +480,7 @@ function pump() {
 setInterval(() => { if (turn.active && turn.buffering && turn.pending.length) pump(); }, 100);
 
 function finishTurn() {
+  if (turn.active) log(`#${turn.id} done: said "${(SPEAK.said || T.said || "").trim()}"${T.rebuffers ? `, ${T.rebuffers} pause(s)` : ""}`);
   turn.active = false; turn.playing = false;
   if (fx) fx.setSpeakTarget(0); else liveCanvas.hidden = true;
   if (super8) super8.hissGain.gain.setTargetAtTime(0.016, audioCtx.currentTime, 0.2);
