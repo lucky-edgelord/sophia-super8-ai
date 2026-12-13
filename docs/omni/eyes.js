@@ -2,11 +2,12 @@
 // frame when you stop talking, while the brain is still transcribing what you said.
 const TJS = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
 const MODEL = "onnx-community/Florence-2-base-ft";
-const TASK = "<CAPTION>";
+let TASK = "<CAPTION>";   // or "<DETAILED_CAPTION>", from the settings panel
 
 let model = null, processor = null, RawImage = null, prompts = null;
 
-async function init({ threads, modelHost, libHost }) {
+async function init({ threads, modelHost, libHost, task }) {
+  if (task) TASK = task;
   const T = await import(libHost ? `${libHost}transformers.min.js` : TJS);   // libHost: test mirror only
   const { env, Florence2ForConditionalGeneration, AutoProcessor } = T;
   RawImage = T.RawImage;
@@ -40,7 +41,7 @@ async function see({ id, rgb, w, h }) {
   const t0 = performance.now();
   const image = new RawImage(rgb, w, h, 3);
   const inputs = await processor(image, prompts);
-  const ids = await model.generate({ ...inputs, max_new_tokens: 30, num_beams: 1, do_sample: false });
+  const ids = await model.generate({ ...inputs, max_new_tokens: TASK === "<CAPTION>" ? 30 : 60, num_beams: 1, do_sample: false });
   const text = processor.batch_decode(ids, { skip_special_tokens: false })[0];
   const caption = String(processor.post_process_generation(text, TASK, image.size)[TASK] || "").trim();
   postMessage({ type: "seen", id, caption, ms: Math.round(performance.now() - t0) });
@@ -49,7 +50,11 @@ async function see({ id, rgb, w, h }) {
 let queue = Promise.resolve();
 onmessage = ({ data: d }) => {
   queue = queue.then(async () => {
-    try { if (d.type === "init") await init(d); else if (d.type === "see") await see(d); }
+    try {
+      if (d.type === "init") await init(d);
+      else if (d.type === "see") await see(d);
+      else if (d.type === "config") { TASK = d.task; if (processor) prompts = processor.construct_prompts(TASK); }
+    }
     catch (err) { postMessage({ type: "error", id: d.id, message: String(err && err.message || err) }); }
   });
 };

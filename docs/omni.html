@@ -46,6 +46,23 @@ html,body{height:100%;margin:0;overflow:hidden;background:#070605;color:var(--in
 .log-bar button{font:inherit;color:inherit;background:rgba(255,190,110,.14);border:1px solid rgba(255,190,110,.35);border-radius:4px;padding:2px 8px;cursor:pointer}
 .log pre{margin:0;padding:6px 8px;overflow:auto;white-space:pre-wrap;word-break:break-word;user-select:text}
 .log .e{color:#ff9a80}
+.set{position:absolute;right:8px;top:34px;bottom:72px;width:min(360px,calc(100% - 16px));overflow:auto;z-index:6;
+  background:rgba(10,8,6,.92);border:1px solid rgba(255,190,110,.35);border-radius:8px;padding:10px 12px;color:#f3dcb6;font:13px/1.4 system-ui,sans-serif}
+.set[hidden]{display:none}
+.stage:has(.set:not([hidden])) .log{right:min(376px,calc(100% - 16px))}
+@media(max-width:560px){.stage:has(.set:not([hidden])) .log{display:none}}
+.set h3{margin:12px 0 6px;font-size:11px;letter-spacing:.12em;color:var(--gold);font-weight:600}
+.set h3:first-child{margin-top:0}
+.set label{display:block;margin:8px 0 2px}
+.set .row{display:flex;align-items:center;gap:8px}
+.set .row input[type=range]{flex:1}
+.set output{min-width:4.5em;text-align:right;font-variant-numeric:tabular-nums;color:#fff}
+.set textarea{width:100%;box-sizing:border-box;min-height:84px;resize:vertical;background:rgba(255,255,255,.06);color:#fff;
+  border:1px solid rgba(255,190,110,.3);border-radius:6px;padding:6px;font:12px/1.4 ui-monospace,Menlo,Consolas,monospace}
+.set select{background:#1d1814;color:#fff;border:1px solid rgba(255,190,110,.3);border-radius:4px;padding:3px}
+.set .note{font-size:11px;opacity:.7;margin:2px 0 0}
+.set .btns{display:flex;gap:6px;margin-top:14px;flex-wrap:wrap}
+.set button{font:inherit;font-size:12px;color:inherit;background:rgba(255,190,110,.14);border:1px solid rgba(255,190,110,.35);border-radius:4px;padding:4px 10px;cursor:pointer}
 </style>
 </head>
 <body>
@@ -63,6 +80,9 @@ html,body{height:100%;margin:0;overflow:hidden;background:#070605;color:var(--in
     <button class="ctl" id="cam-btn" type="button" title="Camera" aria-label="Camera" aria-pressed="false" disabled>
       <svg viewBox="0 0 24 24"><rect x="3" y="7" width="13" height="10" rx="2"/><path d="M16 11l5-3v8l-5-3z"/><path class="slash" d="M4 4l16 16"/></svg>
     </button>
+    <button class="ctl" id="set-btn" type="button" title="Settings" aria-label="Settings" aria-pressed="false">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+    </button>
     <button class="ctl" id="log-btn" type="button" title="Log (L)" aria-label="Log" aria-pressed="false">
       <svg viewBox="0 0 24 24"><path d="M5 6h14M5 10h14M5 14h9M5 18h6"/></svg>
     </button>
@@ -70,6 +90,33 @@ html,body{height:100%;margin:0;overflow:hidden;background:#070605;color:var(--in
       <svg viewBox="0 0 24 24" id="fs-icon"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
     </button>
   </div>
+  <form class="set" id="set" hidden onsubmit="return false">
+    <h3>BRAIN</h3>
+    <label for="s-system">System prompt</label>
+    <textarea id="s-system" spellcheck="false"></textarea>
+    <label>Memory</label>
+    <div class="row"><input type="range" id="s-keep" min="0" max="8" step="1"><output id="o-keep"></output></div>
+    <p class="note">Exchanges she remembers word for word. More = slower re-read after each answer.</p>
+    <label class="row"><input type="checkbox" id="s-compact"> Compaction</label>
+    <p class="note">Older exchanges are summarized into short notes at the top of her prompt (while she is idle).</p>
+    <label>Max reply length</label>
+    <div class="row"><input type="range" id="s-maxReply" min="20" max="120" step="10"><output id="o-maxReply"></output></div>
+    <p class="note">In tokens; she finishes her sentence past the limit.</p>
+    <h3>EYES</h3>
+    <label for="s-task">Caption</label>
+    <select id="s-task"><option value="&lt;CAPTION&gt;">Short (faster)</option><option value="&lt;DETAILED_CAPTION&gt;">Detailed (slower)</option></select>
+    <h3>LISTENING</h3>
+    <label>End of speech after</label>
+    <div class="row"><input type="range" id="s-silence" min="300" max="1500" step="100"><output id="o-silence"></output></div>
+    <label>Mic sensitivity</label>
+    <div class="row"><input type="range" id="s-sens" min="1" max="10" step="1"><output id="o-sens"></output></div>
+    <p class="note">Higher hears quieter speech, but also more background noise.</p>
+    <h3>VOICE</h3>
+    <label>Start buffer</label>
+    <div class="row"><input type="range" id="s-lead" min="0.2" max="2" step="0.05"><output id="o-lead"></output></div>
+    <p class="note">Audio she waits for before speaking. More = later start, fewer pauses.</p>
+    <div class="btns"><button type="button" id="s-forget">Forget conversation</button><button type="button" id="s-reset">Reset to defaults</button></div>
+  </form>
   <div class="log" id="log" hidden>
     <div class="log-bar"><b>LOG</b><button type="button" id="log-copy">Copy</button><button type="button" id="log-clear">Clear</button></div>
     <pre id="log-text"></pre>
@@ -116,6 +163,44 @@ addEventListener("unhandledrejection", (e) => log("page error: " + ((e.reason &&
 log(`start · ${navigator.hardwareConcurrency || "?"} cores · isolated ${self.crossOriginIsolated} · ${navigator.userAgent.replace(/^Mozilla\/5\.0 /, "")}`);
 
 const setHud = (text, cls = "") => { hud.textContent = text; hud.className = "hud r" + (cls ? " " + cls : ""); };
+
+// ------------------------------------------------------------------ settings (gear button), saved in this browser
+const DEFAULTS = { system: "You are Sophia, a warm, witty woman talking out loud. Reply in one or two short sentences.",
+                   keep: 4, compact: false, maxReply: 120, task: "<CAPTION>", silence: 700, sens: 5, lead: 0.35 };
+const S = { ...DEFAULTS };
+try { Object.assign(S, JSON.parse(localStorage.getItem("sophia-omni-settings") || "{}")); } catch {}
+const brainCfg = () => ({ system: S.system.trim() || DEFAULTS.system, keep: S.keep, compact: S.compact, maxReply: S.maxReply });
+const fmt = { keep: (v) => (v == 1 ? "1 exchange" : `${v} exchanges`), maxReply: (v) => `${v}`, silence: (v) => `${v} ms`, sens: (v) => `${v}`, lead: (v) => `${(+v).toFixed(2)} s` };
+const setEl = $("#set"), setBtn = $("#set-btn");
+function fillSettings() {
+  $("#s-system").value = S.system; $("#s-compact").checked = S.compact; $("#s-task").value = S.task;
+  for (const k of Object.keys(fmt)) { $("#s-" + k).value = S[k]; $("#o-" + k).textContent = fmt[k](S[k]); }
+}
+let applyTimer = 0;
+function saveSettings(what) {
+  try { localStorage.setItem("sophia-omni-settings", JSON.stringify(S)); } catch {}
+  clearTimeout(applyTimer);
+  applyTimer = setTimeout(() => {                      // debounce: typing in the prompt shouldn't re-read it on every key
+    if (what === "brain") { brain.postMessage({ type: "config", config: brainCfg() }); log(`settings: brain (memory ${S.keep}, compaction ${S.compact ? "on" : "off"}, max reply ${S.maxReply})`); }
+    else if (what === "eyes") { eyes.postMessage({ type: "config", task: S.task }); log(`settings: caption ${S.task === "<CAPTION>" ? "short" : "detailed"}`); }
+    else log(`settings: end of speech ${S.silence} ms, sensitivity ${S.sens}, start buffer ${S.lead.toFixed(2)} s`);
+  }, what === "brain" ? 600 : 0);
+}
+fillSettings();
+setBtn.addEventListener("click", () => { setEl.hidden = !setEl.hidden; setBtn.classList.toggle("on", !setEl.hidden); setBtn.setAttribute("aria-pressed", String(!setEl.hidden)); });
+$("#s-system").addEventListener("input", (e) => { S.system = e.target.value; saveSettings("brain"); });
+$("#s-compact").addEventListener("change", (e) => { S.compact = e.target.checked; saveSettings("brain"); });
+$("#s-task").addEventListener("change", (e) => { S.task = e.target.value; saveSettings("eyes"); });
+for (const k of Object.keys(fmt)) $("#s-" + k).addEventListener("input", (e) => {
+  S[k] = +e.target.value; $("#o-" + k).textContent = fmt[k](S[k]);
+  saveSettings(k === "keep" || k === "maxReply" ? "brain" : "local");
+});
+$("#s-forget").addEventListener("click", () => { brain.postMessage({ type: "forget" }); log("settings: conversation forgotten"); });
+$("#s-reset").addEventListener("click", () => {
+  Object.assign(S, DEFAULTS); fillSettings();
+  try { localStorage.removeItem("sophia-omni-settings"); } catch {}
+  brain.postMessage({ type: "config", config: brainCfg() }); eyes.postMessage({ type: "config", task: S.task }); log("settings: reset to defaults");
+});
 
 // ------------------------------------------------------------------ Super 8 audio chain (as on the main page)
 let audioCtx = null, super8 = null;
@@ -188,8 +273,8 @@ const brainThreads = iso ? Math.max(2, Math.min(4, cores - 2)) : 1;     // leave
 const eyesThreads = iso ? Math.max(1, Math.min(2, cores - 2)) : 1;   // leave room for the brain, voice and lip sync
 const modelHost = new URLSearchParams(location.search).get("models");   // test mirror only; normally Hugging Face
 const libHost = new URLSearchParams(location.search).get("lib");        // test mirror only; normally jsDelivr
-const brain = new Worker("./omni/brain.js?v=13", { type: "module" });
-const eyes = new Worker("./omni/eyes.js?v=7", { type: "module" });
+const brain = new Worker("./omni/brain.js?v=14", { type: "module" });
+const eyes = new Worker("./omni/eyes.js?v=8", { type: "module" });
 const lip = new Worker("./omni/lip.js?v=2");
 const voice = new Worker("./omni/tts.js?v=1");
 
@@ -206,7 +291,8 @@ const brainReady = new Promise((resolve) => {
     else if (d.type === "ready") { log("brain ready (hearing + words)"); T.brain = d; resolve(); }
     else if (d.type === "error") { if (d.id === turn.id && turn.active) { T.errors.push(d.message); endText(d.id); } else fail(d.message); }
     else if (d.type === "heard" && d.id === turn.id) { T.heard = d.text; T.heardMs = d.ms; log(`#${d.id} heard (${d.ms} ms): "${d.text}"`); }
-    else if (d.type === "prepared") { T.prepared = d; log(`brain read her instructions${d.remembered ? ` + last ${d.remembered} exchange(s)` : ""} (${d.ms} ms)`); }
+    else if (d.type === "compacted") log(`brain summarized older talk (${d.ms} ms): "${d.notes}"`);
+    else if (d.type === "prepared") { T.prepared = d; log(`brain read her instructions${d.notes ? " + notes" : ""}${d.remembered ? ` + last ${d.remembered} exchange(s)` : ""} (${d.ms} ms)`); }
     else if (d.type === "looked" && d.id === turn.id) { T.caption = d.caption; T.lookWaitMs = d.waitMs; log(`#${d.id} brain waited ${d.waitMs} ms for the caption`); }
     else if (d.type === "text" && d.id === turn.id) onText(d.text);
     else if (d.type === "done" && d.id === turn.id) { T.brainDone = d; endText(d.id);
@@ -226,7 +312,7 @@ const voiceReady = new Promise((resolve) => {
   };
 });
 log(`threads: brain ${brainThreads}, eyes ${eyesThreads}`);
-brain.postMessage({ type: "init", threads: brainThreads, modelHost, libHost });
+brain.postMessage({ type: "init", threads: brainThreads, modelHost, libHost, config: brainCfg() });
 
 // Eyes: when you stop talking, one look at the current camera frame. The caption is passed straight to the brain.
 const EYES = { ready: false, started: false };
@@ -235,7 +321,7 @@ function startEyes() {
   if (EYES.started) return;
   EYES.started = true;
   brainReady.then(() => {
-    eyes.postMessage({ type: "init", threads: eyesThreads, modelHost, libHost });
+    eyes.postMessage({ type: "init", threads: eyesThreads, modelHost, libHost, task: S.task });
     setTimeout(() => { if (!EYES.ready) log("eyes still not ready after 2 minutes (see the last 'eyes:' lines above)", true); }, 120000);
   });
 }
@@ -377,7 +463,8 @@ function onMic(block) {
   let e = 0; for (let i = 0; i < frame.length; i++) e += frame[i] * frame[i];
   const rms = Math.sqrt(e / frame.length);
   const speaking = turn.playing;
-  const thr = speaking ? Math.max(0.05, VAD.floor * 8) : Math.max(0.012, VAD.floor * 3.5);
+  const sens = 1.75 ** ((5 - S.sens) / 2);   // sensitivity 5 = the original thresholds; each step ~1.3x
+  const thr = speaking ? Math.max(0.05 * sens, VAD.floor * 8) : Math.max(0.012 * sens, VAD.floor * 3.5 * sens);
   if (VAD.state === "idle") {
     if (rms < thr) VAD.floor = Math.min(0.05, VAD.floor * 0.98 + rms * 0.02);
     VAD.pre.push(frame); if (VAD.pre.length > 20) VAD.pre.shift();      // 400 ms pre-roll
@@ -392,7 +479,7 @@ function onMic(block) {
   } else {
     VAD.buf.push(frame); VAD.len += frame.length;
     VAD.silence = rms < Math.max(0.012, VAD.floor * 3.5) ? VAD.silence + 20 : 0;
-    if (VAD.silence >= 700 || VAD.len > sr * 25) {
+    if (VAD.silence >= S.silence || VAD.len > sr * 25) {
       VAD.state = "idle"; micBtn.classList.remove("hot");
       const all = new Float32Array(VAD.len); let p = 0; for (const b of VAD.buf) { all.set(b, p); p += b.length; }
       VAD.buf = [];
@@ -432,7 +519,7 @@ function interrupt() {
 function ask(pcm16k) {
   ensureAudio();
   turn.id++;
-  Object.assign(turn, { active: true, playing: false, streamEnded: false, segs: [], sources: [], pcm: new Float32Array(0), mel: null, nextT: 0, t0: performance.now(), pending: [], lead: 0.35, buffering: true });
+  Object.assign(turn, { active: true, playing: false, streamEnded: false, segs: [], sources: [], pcm: new Float32Array(0), mel: null, nextT: 0, t0: performance.now(), pending: [], lead: S.lead, buffering: true });
   T.turns++; T.firstAudioMs = 0; T.underruns = 0; T.rebuffers = 0; T.heard = ""; T.said = ""; T.brainDone = null;
   SPEAK.buf = ""; SPEAK.said = "";
   setHud("THINKING");
