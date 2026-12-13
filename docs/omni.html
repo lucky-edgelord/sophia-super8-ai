@@ -135,16 +135,16 @@ document.addEventListener("webkitfullscreenchange", syncFs);
 fetch("./avatar.mp4").then((r) => r.blob()).then((b) => { idle.src = URL.createObjectURL(b); idle.play().catch(() => {}); }).catch(() => {});
 
 // ------------------------------------------------------------------ engines
-// brain: Moonshine Tiny (hearing) + Qwen3-0.6B on llama.cpp (words); eyes: Florence-2 captions of camera frames,
-// made in the background; tts: Sophia's Pocket TTS; lip: lip sync
+// brain: Moonshine Tiny (hearing) + LFM2-350M on llama.cpp (words); eyes: Florence-2 caption of the current camera
+// frame, taken when you stop talking; tts: Sophia's Pocket TTS; lip: lip sync
 const cores = navigator.hardwareConcurrency || 4;
 const iso = self.crossOriginIsolated;
 const brainThreads = iso ? Math.max(2, Math.min(4, cores - 2)) : 1;     // leave room for TTS, lip sync and the page
-const eyesThreads = iso ? Math.max(1, Math.min(2, cores - 4)) : 1;
+const eyesThreads = iso ? Math.max(1, Math.min(4, cores)) : 1;   // the eyes run while the brain is only waiting
 const modelHost = new URLSearchParams(location.search).get("models");   // test mirror only; normally Hugging Face
 const libHost = new URLSearchParams(location.search).get("lib");        // test mirror only; normally jsDelivr
-const brain = new Worker("./omni/brain.js?v=7", { type: "module" });
-const eyes = new Worker("./omni/eyes.js?v=2", { type: "module" });
+const brain = new Worker("./omni/brain.js?v=8", { type: "module" });
+const eyes = new Worker("./omni/eyes.js?v=3", { type: "module" });
 const lip = new Worker("./omni/lip.js?v=2");
 const voice = new Worker("./omni/tts.js?v=1");
 
@@ -160,6 +160,7 @@ const brainReady = new Promise((resolve) => {
     else if (d.type === "error") { if (d.id === turn.id && turn.active) { T.errors.push(d.message); endText(d.id); } else fail(d.message); }
     else if (d.type === "heard" && d.id === turn.id) { T.heard = d.text; T.heardMs = d.ms; }
     else if (d.type === "prepared") { T.prepared = d; }
+    else if (d.type === "looked" && d.id === turn.id) { T.caption = d.caption; T.lookWaitMs = d.waitMs; }
     else if (d.type === "text" && d.id === turn.id) onText(d.text);
     else if (d.type === "done" && d.id === turn.id) { T.brainDone = d; endText(d.id); }
   };
@@ -178,26 +179,22 @@ const voiceReady = new Promise((resolve) => {
 });
 brain.postMessage({ type: "init", threads: brainThreads, modelHost, libHost });
 
-// Eyes: while she is idle and the camera is on, keep a fresh caption of what she sees ready for the brain.
-const EYES = { ready: false, busy: false, seq: 0, last: 0 };
+// Eyes: when you stop talking, one look at the current camera frame. The caption is passed straight to the brain.
+const EYES = { ready: false };
 eyes.onmessage = (e) => {
   const d = e.data;
   if (d.type === "ready") { EYES.ready = true; T.eyes = true; }
-  else if (d.type === "error") { EYES.busy = false; EYES.last = performance.now(); T.errors.push(d.message); }
-  else if (d.type === "seen") {
-    EYES.busy = false; EYES.last = performance.now(); T.seenMs = d.ms; T.seen = (T.seen || 0) + 1; T.caption = d.caption;
-    brain.postMessage({ type: "seen", caption: d.caption });
-  }
+  else if (d.type === "error") { T.errors.push(d.message); if (d.id) brain.postMessage({ type: "seen", id: d.id, caption: "" }); }
+  else if (d.type === "seen") { T.seenMs = d.ms; T.seen = (T.seen || 0) + 1; brain.postMessage({ type: "seen", id: d.id, caption: d.caption }); }
 };
 eyes.onerror = (e) => T.errors.push("eyes: " + (e.message || e));
-setInterval(() => {
-  if (!EYES.ready || EYES.busy || !camStream || turn.active || VAD.state === "speech") return;   // never compete with a conversation
-  if (EYES.last && performance.now() - EYES.last < 15000) return;        // first look at once, then every 15 s while idle
+function look(id) {
+  if (!EYES.ready || !camStream) return false;
   const img = snapshot();
-  if (!img) return;
-  EYES.busy = true;
-  eyes.postMessage({ type: "see", seq: ++EYES.seq, rgb: img.rgb, w: img.w, h: img.h}, [img.rgb.buffer]);
-}, 500);
+  if (!img) return false;
+  eyes.postMessage({ type: "see", id, rgb: img.rgb, w: img.w, h: img.h }, [img.rgb.buffer]);
+  return true;
+}
 voice.postMessage({ type: "init" });
 
 // Sentences go to the voice as soon as they are complete, so she starts talking while still thinking.
@@ -370,7 +367,8 @@ function ask(pcm16k) {
   SPEAK.buf = ""; SPEAK.said = "";
   setHud("THINKING");
   lip.postMessage({ type: "begin", id: turn.id });
-  brain.postMessage({ type: "turn", id: turn.id, pcm: pcm16k, useImage: !!camStream }, [pcm16k.buffer]);
+  const useImage = look(turn.id);
+  brain.postMessage({ type: "turn", id: turn.id, pcm: pcm16k, useImage }, [pcm16k.buffer]);
 }
 
 // Chunks queue up and are scheduled back to back. If generation falls behind, playback pauses once

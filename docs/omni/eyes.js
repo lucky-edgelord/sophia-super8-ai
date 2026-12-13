@@ -1,8 +1,8 @@
-// Eyes worker: Florence-2-base-ft (ONNX Runtime via Transformers.js) captions camera frames in the background,
-// so the brain never waits on vision: it just reads the latest caption as part of its instructions.
+// Eyes worker: Florence-2-base-ft (ONNX Runtime via Transformers.js) gives a short caption of the current camera
+// frame when you stop talking, while the brain is still transcribing what you said.
 const TJS = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
 const MODEL = "onnx-community/Florence-2-base-ft";
-const TASK = "<DETAILED_CAPTION>";
+const TASK = "<CAPTION>";
 
 let model = null, processor = null, RawImage = null, prompts = null;
 
@@ -25,24 +25,25 @@ async function init({ threads, modelHost, libHost }) {
     Florence2ForConditionalGeneration.from_pretrained(MODEL, { dtype: "q8", device: "wasm", progress_callback }),
     AutoProcessor.from_pretrained(MODEL, { progress_callback }),
   ]);
+  processor.image_processor.size = { height: 384, width: 384 };   // a quarter of the default 768 px work; plenty for a short caption
   prompts = processor.construct_prompts(TASK);
   postMessage({ type: "ready" });
 }
 
-async function see({ seq, rgb, w, h }) {
+async function see({ id, rgb, w, h }) {
   const t0 = performance.now();
   const image = new RawImage(rgb, w, h, 3);
   const inputs = await processor(image, prompts);
-  const ids = await model.generate({ ...inputs, max_new_tokens: 60, num_beams: 1, do_sample: false });
+  const ids = await model.generate({ ...inputs, max_new_tokens: 30, num_beams: 1, do_sample: false });
   const text = processor.batch_decode(ids, { skip_special_tokens: false })[0];
   const caption = String(processor.post_process_generation(text, TASK, image.size)[TASK] || "").trim();
-  postMessage({ type: "seen", seq, caption, ms: Math.round(performance.now() - t0) });
+  postMessage({ type: "seen", id, caption, ms: Math.round(performance.now() - t0) });
 }
 
 let queue = Promise.resolve();
 onmessage = ({ data: d }) => {
   queue = queue.then(async () => {
     try { if (d.type === "init") await init(d); else if (d.type === "see") await see(d); }
-    catch (err) { postMessage({ type: "error", message: String(err && err.message || err) }); }
+    catch (err) { postMessage({ type: "error", id: d.id, message: String(err && err.message || err) }); }
   });
 };

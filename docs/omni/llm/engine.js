@@ -5,7 +5,7 @@ import createBrain from "./sophia_brain.js";
 
 const CACHE = "sophia-llm-v1";
 export const MODELS = {
-  lm: { repo: "unsloth/Qwen3-0.6B-GGUF", file: "Qwen3-0.6B-Q4_K_M.gguf" },
+  lm: { repo: "LiquidAI/LFM2-350M-GGUF", file: "LFM2-350M-Q4_K_M.gguf" },
 };
 export const modelUrl = (m, host) => host ? `${host}${m.repo}/${m.file}` : `https://huggingface.co/${m.repo}/resolve/main/${m.file}`;
 
