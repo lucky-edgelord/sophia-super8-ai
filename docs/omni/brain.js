@@ -1,16 +1,16 @@
-// Brain worker: Moonshine Tiny hears the question (ONNX Runtime via Transformers.js), then SmolVLM-500M
-// on llama.cpp (WebAssembly threads + SIMD) answers, using the latest view from the eyes worker.
+// Brain worker: Moonshine Tiny hears the question (ONNX Runtime via Transformers.js), then Qwen3-0.6B
+// on llama.cpp (WebAssembly threads + SIMD) answers, using the latest caption from the eyes worker.
 import { MODELS, modelUrl, fetchBlob, startEngine } from "./llm/engine.js";
 
 const ASR_ID = "onnx-community/moonshine-tiny-ONNX";
 const SYSTEM = "You are Sophia, a warm, witty woman being filmed on vintage Super 8 film, talking out loud with the person in front of you. " +
-  "Answer in one or two short, natural spoken sentences. Never use lists. " +
-  "If there is an image, it is what you see right now through your camera.";
+  "Answer in one or two short, natural spoken sentences. Never use lists or emoji.";
+const sees = (c) => c ? ` Through your camera you can see the person you are talking to. What you see right now: ${c}` : "";
 
 // Transformers.js (for Moonshine) comes from jsDelivr, pinned; ONNX Runtime's WASM loads from there too.
 const TJS = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
-let asr = null, E = null, out = 0, hasSeen = false, stopFlag = false;
-let seenVersion = 0, prepared = null;   // what is in the KV cache: { look, version }
+let asr = null, E = null, out = 0, stopFlag = false;
+let caption = "", prepared = null;   // the caption whose instructions are in the KV cache
 const post = (m) => self.postMessage(m);
 
 async function init({ threads, modelHost, libHost }) {
@@ -26,31 +26,29 @@ async function init({ threads, modelHost, libHost }) {
   const asrP = pipeline("automatic-speech-recognition", ASR_ID, { dtype: "q8", device: "wasm", progress_callback: (p) => {
     if (p.status === "progress" && p.total) { asrFiles.set(p.file, [p.loaded, p.total]); let g = 0, t = 0; for (const [a, b] of asrFiles.values()) { g += a; t += b; } sizes.asr = [g, t]; report(); }
   } });
-  const [lm, mm] = await Promise.all([fetchBlob(modelUrl(MODELS.lm, modelHost), prog("lm")), fetchBlob(modelUrl(MODELS.mmproj, modelHost), prog("mmproj"))]);
-  E = await startEngine({ "lm.gguf": lm, "mmproj.gguf": mm });
-  if (E.M._brain_load(E.cstr("/m/lm.gguf"), E.cstr("/m/mmproj.gguf"), 2048, threads, 0) !== 0) throw new Error("brain: load failed");
+  const lm = await fetchBlob(modelUrl(MODELS.lm, modelHost), prog("lm"));
+  E = await startEngine({ "lm.gguf": lm });
+  if (E.M._brain_load(E.cstr("/m/lm.gguf"), E.cstr(""), 2048, threads, 0) !== 0) throw new Error("brain: load failed");
   out = E.M._malloc(512);
   asr = await asrP;
-  prepare(false);
-  post({ type: "ready", threads, nEmbd: E.M._brain_n_embd() });
+  prepare("");
+  post({ type: "ready", threads });
 }
 
-const PREFIX = `<|im_start|>System: ${SYSTEM}<end_of_utterance>\nUser:`;
+// Qwen3 chat format; the empty think block turns its reasoning mode off.
+const prefix = (c) => `<|im_start|>system\n${SYSTEM}${sees(c)}<|im_end|>\n<|im_start|>user\n`;
 
-// Read the system prompt (and the latest view) into the KV cache ahead of time, so a question only costs its own words.
-function prepare(look) {
+// Read the instructions (with the latest caption) into the KV cache ahead of time, so a question only costs its own words.
+function prepare(c) {
   const t = performance.now();
-  E.M._brain_prepare(E.cstr(PREFIX), look ? 1 : 0);
-  prepared = { look, version: seenVersion };
-  post({ type: "prepared", look, ms: Math.round(performance.now() - t) });
+  E.M._brain_prepare(E.cstr(prefix(c)), 0);
+  prepared = c;
+  post({ type: "prepared", caption: c, ms: Math.round(performance.now() - t) });
 }
 
-function setSeen({ embd, w, h }) {
-  const p = E.M._malloc(embd.length * 4);
-  E.M.HEAPF32.set(embd, p >> 2);
-  hasSeen = E.M._brain_set_seen(p, embd.length, w, h) === 0;
-  E.M._free(p);
-  if (hasSeen) { seenVersion++; prepare(true); }
+function setSeen({ caption: c }) {
+  caption = c || "";
+  prepare(caption);
 }
 
 const ch = new MessageChannel(); let wake = null;
@@ -64,9 +62,10 @@ async function turn({ id, pcm, useImage }) {
   const tHeard = performance.now();
   post({ type: "heard", id, text: heard, ms: Math.round(tHeard - t0) });
   if (!heard || stopFlag) { post({ type: "done", id }); return; }
-  const look = useImage && hasSeen;
-  if (!prepared || prepared.look !== look || (look && prepared.version !== seenVersion)) prepare(look);
-  const suffix = `${look ? "" : " "}${heard}<end_of_utterance>\nAssistant:`;
+  const c = useImage ? caption : "";
+  if (prepared !== c) prepare(c);
+  const look = !!c;
+  const suffix = `${heard}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n`;
   const n = E.M._brain_ask(E.cstr(suffix));
   const tPre = performance.now();
   let first = 0, k = 0;

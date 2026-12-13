@@ -135,16 +135,16 @@ document.addEventListener("webkitfullscreenchange", syncFs);
 fetch("./avatar.mp4").then((r) => r.blob()).then((b) => { idle.src = URL.createObjectURL(b); idle.play().catch(() => {}); }).catch(() => {});
 
 // ------------------------------------------------------------------ engines
-// brain: Moonshine Tiny (hearing) + SmolVLM-500M on llama.cpp (words); eyes: SmolVLM's vision tower, run in the
-// background on camera frames; tts: Sophia's Pocket TTS; lip: lip sync
+// brain: Moonshine Tiny (hearing) + Qwen3-0.6B on llama.cpp (words); eyes: Florence-2 captions of camera frames,
+// made in the background; tts: Sophia's Pocket TTS; lip: lip sync
 const cores = navigator.hardwareConcurrency || 4;
 const iso = self.crossOriginIsolated;
 const brainThreads = iso ? Math.max(2, Math.min(4, cores - 2)) : 1;     // leave room for TTS, lip sync and the page
 const eyesThreads = iso ? Math.max(1, Math.min(2, cores - 4)) : 1;
 const modelHost = new URLSearchParams(location.search).get("models");   // test mirror only; normally Hugging Face
 const libHost = new URLSearchParams(location.search).get("lib");        // test mirror only; normally jsDelivr
-const brain = new Worker("./omni/brain.js?v=6", { type: "module" });
-const eyes = new Worker("./omni/eyes.js?v=1", { type: "module" });
+const brain = new Worker("./omni/brain.js?v=7", { type: "module" });
+const eyes = new Worker("./omni/eyes.js?v=2", { type: "module" });
 const lip = new Worker("./omni/lip.js?v=2");
 const voice = new Worker("./omni/tts.js?v=1");
 
@@ -156,7 +156,7 @@ const brainReady = new Promise((resolve) => {
   brain.onmessage = (e) => {
     const d = e.data;
     if (d.type === "progress") setHud(`LOADING ${Math.min(99, Math.floor((d.got / d.total) * 100))}%`);
-    else if (d.type === "ready") { T.brain = d; resolve(); eyes.postMessage({ type: "init", threads: eyesThreads, modelHost }); }
+    else if (d.type === "ready") { T.brain = d; resolve(); eyes.postMessage({ type: "init", threads: eyesThreads, modelHost, libHost }); }
     else if (d.type === "error") { if (d.id === turn.id && turn.active) { T.errors.push(d.message); endText(d.id); } else fail(d.message); }
     else if (d.type === "heard" && d.id === turn.id) { T.heard = d.text; T.heardMs = d.ms; }
     else if (d.type === "prepared") { T.prepared = d; }
@@ -178,15 +178,15 @@ const voiceReady = new Promise((resolve) => {
 });
 brain.postMessage({ type: "init", threads: brainThreads, modelHost, libHost });
 
-// Eyes: while she is idle and the camera is on, keep a freshly encoded view ready for the brain.
+// Eyes: while she is idle and the camera is on, keep a fresh caption of what she sees ready for the brain.
 const EYES = { ready: false, busy: false, seq: 0, last: 0 };
 eyes.onmessage = (e) => {
   const d = e.data;
   if (d.type === "ready") { EYES.ready = true; T.eyes = true; }
-  else if (d.type === "error") T.errors.push(d.message);
+  else if (d.type === "error") { EYES.busy = false; EYES.last = performance.now(); T.errors.push(d.message); }
   else if (d.type === "seen") {
-    EYES.busy = false; EYES.last = performance.now(); T.seenMs = d.ms; T.seen = (T.seen || 0) + 1;
-    brain.postMessage({ type: "seen", embd: d.embd, w: d.w, h: d.h }, [d.embd.buffer]);
+    EYES.busy = false; EYES.last = performance.now(); T.seenMs = d.ms; T.seen = (T.seen || 0) + 1; T.caption = d.caption;
+    brain.postMessage({ type: "seen", caption: d.caption });
   }
 };
 eyes.onerror = (e) => T.errors.push("eyes: " + (e.message || e));
@@ -196,7 +196,7 @@ setInterval(() => {
   const img = snapshot();
   if (!img) return;
   EYES.busy = true;
-  eyes.postMessage({ type: "see", seq: ++EYES.seq, rgb: img.rgb, w: img.w, h: img.h, nEmbd: T.brain.nEmbd }, [img.rgb.buffer]);
+  eyes.postMessage({ type: "see", seq: ++EYES.seq, rgb: img.rgb, w: img.w, h: img.h}, [img.rgb.buffer]);
 }, 500);
 voice.postMessage({ type: "init" });
 
@@ -265,7 +265,7 @@ camBtn.addEventListener("click", async () => {
     camPreview.hidden = false; camBtn.classList.add("on"); camBtn.setAttribute("aria-pressed", "true");
   } catch (e) { fail("camera: " + (e.message || e)); }
 });
-// Camera frame for SmolVLM: RGB, longest edge 512 (one 64-token view)
+// Camera frame for the eyes: RGB, longest edge 512
 function snapshot() {
   const v = camPreview, w = v.videoWidth, h = v.videoHeight;
   if (!w || !h) return null;
@@ -461,6 +461,12 @@ function lipStep(ts) {
         lipBusy = true; lipBox = box;
         lip.postMessage({ type: "frame", id: turn.id, seq: ++lipSeq, pos, face }, [face.buffer]);
       } else liveCtx.drawImage(frameCanvas, 0, 0);
+    } else {
+      // No audio right now (waiting for her next words): keep her idle motion going, mouth closed, instead of freezing.
+      lastLipT = ts;
+      frameCtx.drawImage(idle, 0, 0, 512, 512);
+      liveCtx.drawImage(frameCanvas, 0, 0);
+      T.gapFrames = (T.gapFrames || 0) + 1;
     }
   }
   requestAnimationFrame(lipStep);

@@ -1,12 +1,11 @@
 // Shared loader for Sophia's llama.cpp engine (sophia_brain.wasm, built from llama-cpp-rs with Emscripten,
-// threads + SIMD + mtmd). Models are downloaded once into Cache Storage and mounted read-only (WORKERFS),
+// threads + SIMD). Models are downloaded once into Cache Storage and mounted read-only (WORKERFS),
 // so the file bytes are never copied into WebAssembly memory.
 import createBrain from "./sophia_brain.js";
 
 const CACHE = "sophia-llm-v1";
 export const MODELS = {
-  lm: { repo: "mradermacher/SmolVLM-500M-Instruct-GGUF", file: "SmolVLM-500M-Instruct.Q4_K_M.gguf" },
-  mmproj: { repo: "ggml-org/SmolVLM-500M-Instruct-GGUF", file: "mmproj-SmolVLM-500M-Instruct-Q8_0.gguf" },
+  lm: { repo: "unsloth/Qwen3-0.6B-GGUF", file: "Qwen3-0.6B-Q4_K_M.gguf" },
 };
 export const modelUrl = (m, host) => host ? `${host}${m.repo}/${m.file}` : `https://huggingface.co/${m.repo}/resolve/main/${m.file}`;
 
