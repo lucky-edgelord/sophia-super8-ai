@@ -26,7 +26,7 @@ export async function fetchBlob(url, onBytes) {
 
 /** Start an engine instance and mount the given blobs at /m/<name>. */
 export async function startEngine(blobs) {
-  const M = await createBrain({ print: () => {}, printErr: (s) => { if (/error|fail|brain_/i.test(s)) console.warn("[llama]", s); } });
+  const M = await createBrain({ print: () => {}, printErr: (s) => { if (/error|fail|abort|brain_/i.test(s) && !/set_abort_callback/.test(s)) { console.warn("[llama]", s); self.postMessage({ type: "log", text: s }); } } });
   M.FS.mkdir("/m");
   M.FS.mount(M.WORKERFS, { blobs: Object.entries(blobs).map(([name, data]) => ({ name, data })) }, "/m");
   const cstr = (s) => { const n = M.lengthBytesUTF8(s) + 1, p = M._malloc(n); M.stringToUTF8(s, p, n); return p; };

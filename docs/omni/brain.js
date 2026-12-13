@@ -92,7 +92,11 @@ self.onmessage = (e) => {
   queue = queue.then(async () => {
     try {
       if (d.type === "init") await init(d);
-      else if (d.type === "turn") await turn(d);
+      else if (d.type === "turn") {
+        // LFM2 is a hybrid model with a running state, so the cache can't be rewound to the end of the instructions.
+        // Re-read them after every turn instead, while she is idle, so the next question starts clean.
+        try { await turn(d); } finally { prepare(); }
+      }
     } catch (err) { post({ type: "error", id: d.id, message: String(err && err.message || err) }); }
   });
 };
