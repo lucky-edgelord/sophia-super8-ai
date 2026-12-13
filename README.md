@@ -54,16 +54,16 @@ In the repository's **Settings → Pages**, choose **Deploy from a branch**, the
 
 **Open it:** https://lucky-edgelord.github.io/sophia-super8-ai/omni.html
 
-A second Sophia page whose only controls are **mic**, **camera** and **fullscreen**. You talk; she answers
-out loud, with lip sync, and if the camera is on she can see you. Everything runs in the browser.
+A second Sophia page whose only controls are **mic**, **camera** and **fullscreen**. You talk; she answers out loud
+with lip sync, and if the camera is on she can see you. Everything runs in the browser, on the CPU.
 
-- **Model:** [Mini-Omni2](https://huggingface.co/gpt-omni/mini-omni2) (MIT): Whisper-small ears, CLIP ViT-B/32 eyes,
-  Qwen2-0.5B brain that speaks directly (SNAC 24 kHz codec). Same SophiaTinyNet lip sync and Super 8 look as the main page.
-- **Engine:** a Rust → WebAssembly port in `omni-rt/` (int8 weights, relaxed-SIMD int8 dot products,
-  WebAssembly threads). Verified token-for-token against the PyTorch reference.
-- **Workers:** `omni/brain.js` (hear, see, think; streams speech codes) → `omni/voice.js` (SNAC decoder, int8) → page
-  (playback), with `omni/lip.js` running lip sync at 24 fps on an incrementally built mel spectrogram. Voice activity detection on the mic; talking over her interrupts her.
-- **Download:** ~790 MB of weights on first visit (`omni/weights/`, cached afterwards).
-- **Needs:** a recent Chrome/Edge/Firefox/Safari with WebAssembly SIMD. Threads need cross-origin isolation
-  (the existing `coi-serviceworker.js` provides it); without it a single-thread build is used and she will pause to buffer.
-- **Rebuild:** `python3 omni-rt/export.py` (weights) and `omni-rt/build.sh` (WASM).
+- **Ears:** [Moonshine Tiny](https://huggingface.co/onnx-community/moonshine-tiny-ONNX) (27M) via Transformers.js.
+- **Brain + eyes:** [SmolVLM-500M-Instruct](https://huggingface.co/HuggingFaceTB/SmolVLM-500M-Instruct) (Q4_K_M GGUF +
+  Q8_0 vision projector) on **llama.cpp compiled to WebAssembly** with threads and SIMD (see `omni-brain/`).
+  The eyes encode camera frames in the background; the system prompt and latest view are pre-read while she is
+  idle, so after you stop talking she starts answering in about a second.
+- **Voice + face:** Sophia's Pocket TTS (Rust/WebAssembly), sentence by sentence as the answer streams, with the
+  same SophiaTinyNet lip sync (`omni/lip.js`) and Super 8 look as the main page.
+- **Download:** ~450 MB on first visit (models from Hugging Face, cached afterwards).
+- **Needs:** a recent browser with WebAssembly SIMD and threads (the existing `coi-serviceworker.js` provides the
+  cross-origin isolation). More CPU cores = smoother; 4+ recommended.
