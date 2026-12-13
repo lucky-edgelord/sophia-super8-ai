@@ -6,6 +6,8 @@ const ASR_ID = "onnx-community/moonshine-tiny-ONNX";
 const SYSTEM = "You are Sophia, a warm, witty woman talking out loud. Reply in one or two short sentences.";
 // Only added when the camera is on; with it off, her prompt says nothing about seeing.
 const seeing = (c) => `[Your camera shows: ${c}. Don't invent other details.]\n`;
+// The user's local date and time, added to every question (not the cached instructions, so it stays current).
+const now = () => `[It is ${new Date().toLocaleString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric", hour: "numeric", minute: "2-digit" })}.]\n`;
 
 // Transformers.js (for Moonshine) comes from jsDelivr, pinned; ONNX Runtime's WASM loads from there too.
 const TJS = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
@@ -65,7 +67,7 @@ async function turn({ id, pcm, useImage }) {
   captions.delete(id);
   if (stopFlag) { post({ type: "done", id }); return; }
   const look = !!c;
-  const suffix = `${look ? seeing(c) : ""}${heard}<|im_end|>\n<|im_start|>assistant\n`;
+  const suffix = `${now()}${look ? seeing(c) : ""}${heard}<|im_end|>\n<|im_start|>assistant\n`;
   const n = E.M._brain_ask(E.cstr(suffix));
   const tPre = performance.now();
   let first = 0, k = 0;

@@ -188,8 +188,8 @@ const brainThreads = iso ? Math.max(2, Math.min(4, cores - 2)) : 1;     // leave
 const eyesThreads = iso ? Math.max(1, Math.min(4, cores)) : 1;   // the eyes run while the brain is only waiting
 const modelHost = new URLSearchParams(location.search).get("models");   // test mirror only; normally Hugging Face
 const libHost = new URLSearchParams(location.search).get("lib");        // test mirror only; normally jsDelivr
-const brain = new Worker("./omni/brain.js?v=10", { type: "module" });
-const eyes = new Worker("./omni/eyes.js?v=3", { type: "module" });
+const brain = new Worker("./omni/brain.js?v=11", { type: "module" });
+const eyes = new Worker("./omni/eyes.js?v=5", { type: "module" });
 const lip = new Worker("./omni/lip.js?v=2");
 const voice = new Worker("./omni/tts.js?v=1");
 
@@ -203,7 +203,8 @@ const brainReady = new Promise((resolve) => {
     if (d.type === "progress") { const pc = Math.min(99, Math.floor((d.got / d.total) * 100)); setHud(`LOADING ${pc}%`);
       if (pc >= (LOG.nextPc || 0)) { log(`loading ${pc}% (${(d.got / 1048576).toFixed(0)} of ${(d.total / 1048576).toFixed(0)} MB)`); LOG.nextPc = pc + 10; } }
     else if (d.type === "log") log("brain: " + d.text, /error|fail|abort/i.test(d.text));
-    else if (d.type === "ready") { log("brain ready (hearing + words)"); T.brain = d; resolve(); eyes.postMessage({ type: "init", threads: eyesThreads, modelHost, libHost }); }
+    else if (d.type === "ready") { log("brain ready (hearing + words)"); T.brain = d; resolve(); eyes.postMessage({ type: "init", threads: eyesThreads, modelHost, libHost });
+      setTimeout(() => { if (!EYES.ready) log("eyes still not ready after 2 minutes (see the last 'eyes:' line above)", true); }, 120000); }
     else if (d.type === "error") { if (d.id === turn.id && turn.active) { T.errors.push(d.message); endText(d.id); } else fail(d.message); }
     else if (d.type === "heard" && d.id === turn.id) { T.heard = d.text; T.heardMs = d.ms; log(`#${d.id} heard (${d.ms} ms): "${d.text}"`); }
     else if (d.type === "prepared") { T.prepared = d; log(`brain read her instructions (${d.ms} ms)`); }
@@ -427,7 +428,7 @@ function ask(pcm16k) {
   lip.postMessage({ type: "begin", id: turn.id });
   log(`#${turn.id} turn starts${camStream ? (EYES.ready ? "" : " (camera on, eyes still loading)") : " (camera off)"}`);
   const useImage = look(turn.id);
-  brain.postMessage({ type: "turn", id: turn.id, pcm: pcm16k, useImage }, [pcm16k.buffer]);
+  brain.postMessage({ type: "turn", id: turn.id, pcm: pcm16k, useImage}, [pcm16k.buffer]);
 }
 
 // Chunks queue up and are scheduled back to back. If generation falls behind, playback pauses once
