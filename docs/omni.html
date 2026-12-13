@@ -185,11 +185,11 @@ fetch("./avatar.mp4").then((r) => r.blob()).then((b) => { idle.src = URL.createO
 const cores = navigator.hardwareConcurrency || 4;
 const iso = self.crossOriginIsolated;
 const brainThreads = iso ? Math.max(2, Math.min(4, cores - 2)) : 1;     // leave room for TTS, lip sync and the page
-const eyesThreads = iso ? Math.max(1, Math.min(4, cores)) : 1;   // the eyes run while the brain is only waiting
+const eyesThreads = iso ? Math.max(1, Math.min(2, cores - 2)) : 1;   // leave room for the brain, voice and lip sync
 const modelHost = new URLSearchParams(location.search).get("models");   // test mirror only; normally Hugging Face
 const libHost = new URLSearchParams(location.search).get("lib");        // test mirror only; normally jsDelivr
-const brain = new Worker("./omni/brain.js?v=11", { type: "module" });
-const eyes = new Worker("./omni/eyes.js?v=5", { type: "module" });
+const brain = new Worker("./omni/brain.js?v=13", { type: "module" });
+const eyes = new Worker("./omni/eyes.js?v=7", { type: "module" });
 const lip = new Worker("./omni/lip.js?v=2");
 const voice = new Worker("./omni/tts.js?v=1");
 
@@ -203,11 +203,10 @@ const brainReady = new Promise((resolve) => {
     if (d.type === "progress") { const pc = Math.min(99, Math.floor((d.got / d.total) * 100)); setHud(`LOADING ${pc}%`);
       if (pc >= (LOG.nextPc || 0)) { log(`loading ${pc}% (${(d.got / 1048576).toFixed(0)} of ${(d.total / 1048576).toFixed(0)} MB)`); LOG.nextPc = pc + 10; } }
     else if (d.type === "log") log("brain: " + d.text, /error|fail|abort/i.test(d.text));
-    else if (d.type === "ready") { log("brain ready (hearing + words)"); T.brain = d; resolve(); eyes.postMessage({ type: "init", threads: eyesThreads, modelHost, libHost });
-      setTimeout(() => { if (!EYES.ready) log("eyes still not ready after 2 minutes (see the last 'eyes:' line above)", true); }, 120000); }
+    else if (d.type === "ready") { log("brain ready (hearing + words)"); T.brain = d; resolve(); }
     else if (d.type === "error") { if (d.id === turn.id && turn.active) { T.errors.push(d.message); endText(d.id); } else fail(d.message); }
     else if (d.type === "heard" && d.id === turn.id) { T.heard = d.text; T.heardMs = d.ms; log(`#${d.id} heard (${d.ms} ms): "${d.text}"`); }
-    else if (d.type === "prepared") { T.prepared = d; log(`brain read her instructions (${d.ms} ms)`); }
+    else if (d.type === "prepared") { T.prepared = d; log(`brain read her instructions${d.remembered ? ` + last ${d.remembered} exchange(s)` : ""} (${d.ms} ms)`); }
     else if (d.type === "looked" && d.id === turn.id) { T.caption = d.caption; T.lookWaitMs = d.waitMs; log(`#${d.id} brain waited ${d.waitMs} ms for the caption`); }
     else if (d.type === "text" && d.id === turn.id) onText(d.text);
     else if (d.type === "done" && d.id === turn.id) { T.brainDone = d; endText(d.id);
@@ -230,7 +229,16 @@ log(`threads: brain ${brainThreads}, eyes ${eyesThreads}`);
 brain.postMessage({ type: "init", threads: brainThreads, modelHost, libHost });
 
 // Eyes: when you stop talking, one look at the current camera frame. The caption is passed straight to the brain.
-const EYES = { ready: false };
+const EYES = { ready: false, started: false };
+// The eyes load only when the camera is first turned on, so they don't compete with startup.
+function startEyes() {
+  if (EYES.started) return;
+  EYES.started = true;
+  brainReady.then(() => {
+    eyes.postMessage({ type: "init", threads: eyesThreads, modelHost, libHost });
+    setTimeout(() => { if (!EYES.ready) log("eyes still not ready after 2 minutes (see the last 'eyes:' lines above)", true); }, 120000);
+  });
+}
 eyes.onmessage = (e) => {
   const d = e.data;
   if (d.type === "ready") { EYES.ready = true; T.eyes = true; log("eyes ready (Florence-2)"); }
@@ -315,7 +323,8 @@ camBtn.addEventListener("click", async () => {
     camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } } });
     camPreview.srcObject = camStream; await camPreview.play();
     camPreview.hidden = false; camBtn.classList.add("on"); camBtn.setAttribute("aria-pressed", "true");
-    log(`camera on (${camPreview.videoWidth}x${camPreview.videoHeight})`);
+    log(`camera on (${camPreview.videoWidth}x${camPreview.videoHeight})${EYES.ready ? "" : ", eyes loading"}`);
+    startEyes();
   } catch (e) { fail("camera: " + (e.message || e)); }
 });
 // Camera frame for the eyes: RGB, longest edge 512
@@ -388,7 +397,9 @@ function onMic(block) {
       const all = new Float32Array(VAD.len); let p = 0; for (const b of VAD.buf) { all.set(b, p); p += b.length; }
       VAD.buf = [];
       const speech = all.subarray(0, Math.max(0, all.length - Math.round(sr * 0.3)));   // keep ~0.4 s of trailing silence (helps the last word)
-      log(`you stopped talking (${(speech.length / sr).toFixed(1)} s of speech)${speech.length > sr * 0.3 ? "" : ", too short, ignored"}`);
+      let pk = 0, ss = 0; for (let i = 0; i < speech.length; i++) { const v = Math.abs(speech[i]); if (v > pk) pk = v; ss += v * v; }
+      const db = (x) => (x > 0 ? (20 * Math.log10(x)).toFixed(0) : "-inf");
+      log(`you stopped talking (${(speech.length / sr).toFixed(1)} s; loudness peak ${db(pk)} dB, average ${db(Math.sqrt(ss / Math.max(1, speech.length)))} dB)${speech.length > sr * 0.3 ? "" : ", too short, ignored"}`);
       if (speech.length > sr * 0.3) ask(resample(speech, sr, 16000));
       else setHud(micStream ? "LISTENING" : "STANDBY");
     }
