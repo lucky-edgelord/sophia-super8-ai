@@ -16,15 +16,18 @@ async function init({ threads, modelHost, libHost }) {
   if (modelHost) { env.remoteHost = modelHost; env.remotePathTemplate = "{model}/"; }
   const files = new Map();
   const progress_callback = (p) => {
+    if (p.status === "done" && p.file) postMessage({ type: "log", text: `got ${p.file}` });
     if (p.status !== "progress" || !p.total) return;
     files.set(p.file, [p.loaded, p.total]);
     let g = 0, t = 0; for (const [a, b] of files.values()) { g += a; t += b; }
     postMessage({ type: "progress", got: g, total: t });
   };
+  postMessage({ type: "log", text: `starting (${threads} threads)` });
   [model, processor] = await Promise.all([
     Florence2ForConditionalGeneration.from_pretrained(MODEL, { dtype: "q8", device: "wasm", progress_callback }),
     AutoProcessor.from_pretrained(MODEL, { progress_callback }),
   ]);
+  postMessage({ type: "log", text: "model + processor loaded" });
   processor.image_processor.size = { height: 384, width: 384 };   // a quarter of the default 768 px work; plenty for a short caption
   prompts = processor.construct_prompts(TASK);
   postMessage({ type: "ready" });
