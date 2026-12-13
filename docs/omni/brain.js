@@ -3,7 +3,9 @@
 import { MODELS, modelUrl, fetchBlob, startEngine } from "./llm/engine.js";
 
 const ASR_ID = "onnx-community/moonshine-tiny-ONNX";
-const SYSTEM = "You are Sophia, a warm, witty woman talking out loud. Reply in one or two short sentences.";
+// Tunable from the page's settings panel (see "config" below).
+const CFG = { system: "You are Sophia, a warm, witty woman talking out loud. Reply in one or two short sentences.",
+              keep: 4, compact: false, maxReply: 120 };
 // Only added when the camera is on; with it off, her prompt says nothing about seeing.
 const seeing = (c) => `[Your camera shows: ${c}. Don't invent other details.]\n`;
 
@@ -38,14 +40,40 @@ async function init({ threads, modelHost, libHost }) {
 
 // LFM2 chat format (the engine adds the start-of-text token). The instructions are read into the KV cache once,
 // so each question only costs its own words.
-// She remembers the last two exchanges: they are read in with the instructions, after each turn, while she is idle.
-const KEEP = 2, history = [];
-const prefix = () => `<|im_start|>system\n${SYSTEM}<|im_end|>\n` +
+// She remembers the last CFG.keep exchanges: they are read in with the instructions, after each turn, while she is idle.
+// With compaction on, exchanges that fall out of memory are folded into short notes at the top of her instructions.
+const history = [];
+let notes = "";
+const prefix = () => `<|im_start|>system\n${CFG.system}${notes ? `\nEarlier in this conversation: ${notes}` : ""}<|im_end|>\n` +
   history.map((h) => `<|im_start|>user\n${h.u}<|im_end|>\n<|im_start|>assistant\n${h.a}<|im_end|>\n`).join("") + "<|im_start|>user\n";
 function prepare() {
   const t = performance.now();
   E.M._brain_prepare(E.cstr(prefix()), 0);
-  post({ type: "prepared", remembered: history.length, ms: Math.round(performance.now() - t) });
+  post({ type: "prepared", remembered: history.length, notes: !!notes, ms: Math.round(performance.now() - t) });
+}
+
+// Generate text for internal use (the compaction notes). Runs while she is idle.
+function generate(pre, ask, max) {
+  E.M._brain_prepare(E.cstr(pre), 0);
+  if (E.M._brain_ask(E.cstr(ask)) < 0) return "";
+  const dec = new TextDecoder(); let txt = "";
+  for (let k = 0; k < max; k++) { const m = E.M._brain_next(out, 512); if (m < 0) break; txt += dec.decode(E.M.HEAPU8.slice(out, out + m), { stream: true }); }
+  E.M._brain_stop();
+  return txt.trim();
+}
+
+// Trim memory to CFG.keep exchanges, summarizing what falls out when compaction is on.
+function compact() {
+  while (history.length > CFG.keep) {
+    const h = history.shift();
+    if (!CFG.compact) continue;
+    const t = performance.now();
+    const next = generate("<|im_start|>system\nYou keep very short notes about a conversation between a user and Sophia. " +
+      "Keep names, facts and what was talked about. Write at most two short sentences.<|im_end|>\n<|im_start|>user\n",
+      `${notes ? `Notes so far: ${notes}\n` : ""}New exchange:\nUser: ${h.u}\nSophia: ${h.a}\nWrite the updated notes.<|im_end|>\n<|im_start|>assistant\n`, 70);
+    if (next) notes = next.replace(/\s+/g, " ");
+    post({ type: "compacted", notes, ms: Math.round(performance.now() - t) });
+  }
 }
 
 const ch = new MessageChannel(); let wake = null;
@@ -83,9 +111,11 @@ async function turn({ id, pcm, useImage }) {
     post({ type: "text", id, text: piece });
     await yieldNow();
     if (stopFlag) { E.M._brain_stop(); break; }
+    // Reply length: past the limit, finish the current sentence (up to 25 more pieces), then stop.
+    if (k >= CFG.maxReply && (/[.!?]["')\]]*\s*$/.test(said) || k >= CFG.maxReply + 25)) { E.M._brain_stop(); break; }
   }
   const t1 = performance.now();
-  if (said.trim()) { history.push({ u: heard, a: said.trim() }); if (history.length > KEEP) history.shift(); }
+  if (said.trim()) history.push({ u: heard, a: said.trim() });
   post({ type: "done", id, looked: look, promptTokens: n, heardMs: Math.round(tHeard - t0), prefillMs: Math.round(tPre - tHeard),
          firstTextMs: first ? Math.round(first - tHeard) : 0, totalMs: Math.round(t1 - t0), pieces: k, perSec: first ? +(k / ((t1 - first) / 1000)).toFixed(1) : 0 });
 }
@@ -97,11 +127,13 @@ self.onmessage = (e) => {
   if (d.type === "seen") { captionFor(d.id).resolve(d.caption || ""); return; }   // not queued: a turn may be waiting for it
   queue = queue.then(async () => {
     try {
-      if (d.type === "init") await init(d);
+      if (d.type === "init") { if (d.config) Object.assign(CFG, d.config); await init(d); }
+      else if (d.type === "config") { Object.assign(CFG, d.config); compact(); prepare(); }
+      else if (d.type === "forget") { history.length = 0; notes = ""; prepare(); }
       else if (d.type === "turn") {
         // LFM2 is a hybrid model with a running state, so the cache can't be rewound to the end of the instructions.
         // Re-read them after every turn instead, while she is idle, so the next question starts clean.
-        try { await turn(d); } finally { prepare(); }
+        try { await turn(d); } finally { try { compact(); } finally { prepare(); } }
       }
     } catch (err) { post({ type: "error", id: d.id, message: String(err && err.message || err) }); }
   });

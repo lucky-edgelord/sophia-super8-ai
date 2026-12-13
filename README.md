@@ -64,6 +64,9 @@ with lip sync, and if the camera is on she can see you. Everything runs in the b
 - **Brain:** [LFM2-350M](https://huggingface.co/LiquidAI/LFM2-350M-GGUF) (Q4_K_M GGUF) on **llama.cpp compiled to
   WebAssembly** with threads and SIMD (see `omni-brain/`). Her short instructions are pre-read once, so each question
   only costs its own words (plus the caption).
+- **Settings** (gear button, saved in your browser): system prompt, memory (exchanges remembered), compaction
+  (summarizes older talk into notes), max reply length, caption detail, end-of-speech pause, mic sensitivity and
+  voice start buffer. The list button opens a log (also the L key) with a Copy button for bug reports.
 - **Voice + face:** Sophia's Pocket TTS (Rust/WebAssembly), sentence by sentence as the answer streams, with the
   same SophiaTinyNet lip sync (`omni/lip.js`) and Super 8 look as the main page.
 - **Download:** ~500 MB on first visit (models from Hugging Face, cached afterwards).
